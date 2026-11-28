@@ -1,0 +1,6 @@
+{
+  "$schema": "https://cordis.js.org/locale.schema.json",
+  "better-workplace.section.name": "会话工作区规则",
+  "better-workplace.guard.denial.withDir": "文件必须写入你的会话工作区：`{path}/`\n请将文件放入对应的子目录（{categories}）。",
+  "better-workplace.guard.denial.noDir": "没有激活的会话工作区。请先创建一个会话目录。"
+}

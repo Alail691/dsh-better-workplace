@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" fill="none">
+  <!-- Folder base -->
+  <path d="M4 12a2 2 0 0 1 2-2h8l4 4h24a2 2 0 0 1 2 2v20a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V12z"
+        fill="#4A90D9" stroke="#357ABD" stroke-width="1.5"/>
+  <!-- Folder tab -->
+  <path d="M6 12h10l4 4" fill="#5BA0E8" stroke="#357ABD" stroke-width="1.5"/>
+  <!-- Subfolder layers -->
+  <rect x="10" y="22" width="12" height="8" rx="1" fill="#7BB5F0" opacity="0.6"/>
+  <rect x="26" y="22" width="12" height="8" rx="1" fill="#7BB5F0" opacity="0.4"/>
+  <rect x="10" y="32" width="12" height="6" rx="1" fill="#7BB5F0" opacity="0.3"/>
+  <rect x="26" y="32" width="12" height="6" rx="1" fill="#7BB5F0" opacity="0.2"/>
+</svg>
