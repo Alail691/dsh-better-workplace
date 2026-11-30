@@ -12,7 +12,7 @@
 
 <https://github.com/Alail691/dsh-better-workplace/security/advisories/new>
 
-请附上版本、DSH 版本、复现步骤，以及相关文件的实际内容（sidecar、目录结构）。一般 3 天内回第一封。
+请附上版本、DSH 版本、复现步骤，以及相关文件的实际内容（sidecar、目录结构）。会尽快回复。
 
 ## 它会碰的数据
 
