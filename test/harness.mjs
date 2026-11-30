@@ -448,15 +448,33 @@ async function main() {
       check('registers the session map route', Boolean(route), route?.path);
       check('route is exact', route?.kind === 'exact', route?.kind);
 
-      await mount.emit('session/created', makeSession('sess-hover', { cwd: root }));
+      const began = new Date(2026, 2, 4, 5, 6, 7).getTime();
+      await mount.emit('session/created', makeSession('sess-hover', { cwd: root, createdAt: began }));
       const answered = await mount.fetchRoute('/better-workplace/api/sessions');
-      const dir = answered.body?.sessions?.['sess-hover'];
+      const row = answered.body?.sessions?.['sess-hover'];
+      const dir = row?.dir;
       check('route answers 200', answered.status === 200, String(answered.status));
       check('route reports the session folder', typeof dir === 'string' && dir.startsWith(root), dir);
+      check('route folder name is the datetime form', dir?.split(/[\\/]/).pop() === '20260304050607', dir?.split(/[\\/]/).pop());
+      // The instant travels with the path: a semantic name has no digits, so the
+      // client cannot recover the time from the folder name alone.
+      check('route publishes the creation instant', row?.at === began, String(row?.at));
+
+      // ── Case 8b: a semantic folder still gets an absolute stamp ─────
+      const semanticRoot = join(sandbox, 'case8b');
+      await mkdir(semanticRoot, { recursive: true });
+      const semanticMount = makeContext(semanticRoot);
+      plugin.apply(semanticMount.ctx, { workplaceRoot: semanticRoot, namingStrategy: 'semantic', namingScript: 'en' });
+      const semanticStart = new Date(2026, 2, 4, 5, 6, 7).getTime();
+      await semanticMount.emit('session/created', makeSession('sess-slug-route', { cwd: semanticRoot, createdAt: semanticStart }));
+      await semanticMount.emit('session/event', makeSession('sess-slug-route', { cwd: semanticRoot, createdAt: semanticStart }), userMessageEvent({ id: 'sess-slug-route' }, 'build a python scraper'));
+      const semanticAnswer = await semanticMount.fetchRoute('/better-workplace/api/sessions');
+      const semanticRow = semanticAnswer.body?.sessions?.['sess-slug-route'];
+      check('semantic folder keeps its instant', semanticRow?.at === semanticStart, String(semanticRow?.at));
       check(
-        'route folder name is the datetime form',
-        /^\d{14}$/.test(dir.split(/[\\/]/).pop() ?? ''),
-        dir.split(/[\\/]/).pop(),
+        'semantic folder name is the slug, not digits',
+        !/^\d{14}$/.test(semanticRow?.dir?.split(/[\\/]/).pop() ?? ''),
+        semanticRow?.dir?.split(/[\\/]/).pop(),
       );
 
       // A host without an HTTP surface must still mount: the route is probed,

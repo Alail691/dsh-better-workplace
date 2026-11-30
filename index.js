@@ -318,7 +318,14 @@ export function apply(ctx, rawConfig) {
       const alive = await stat(existing.dir)
         .then((info) => info.isDirectory())
         .catch(() => false);
-      if (alive) return existing.dir;
+      if (alive) {
+        // Rows written by an older version carry no `at`. Backfill it so the
+        // hover card can print an absolute stamp for a semantic directory name,
+        // which holds no digits of its own.
+        const created = Number(session?.header?.createdAt);
+        if (store.stamp(sessionId, created)) scheduleSave(rootFor(session));
+        return existing.dir;
+      }
       store.remove(sessionId);
     }
 
@@ -327,7 +334,7 @@ export function apply(ctx, rawConfig) {
     if (parentId !== undefined && parentId !== null) {
       const parentDir = store.dirOf(String(parentId));
       if (parentDir) {
-        store.set(sessionId, parentDir, false);
+        store.set(sessionId, parentDir, false, Number(session?.header?.createdAt));
         scheduleSave();
         return parentDir;
       }
@@ -357,7 +364,7 @@ export function apply(ctx, rawConfig) {
       }
     }
 
-    store.set(sessionId, candidate, !semantic);
+    store.set(sessionId, candidate, !semantic, createdAt);
     scheduleSave(root);
 
     await mkdir(candidate, { recursive: true });
@@ -407,7 +414,7 @@ export function apply(ctx, rawConfig) {
 
     let target = join(root, slug);
     if (normalizePath(target) === normalizePath(previous)) {
-      store.set(sessionId, previous, false);
+      store.set(sessionId, previous, false, entry.at);
       scheduleSave();
       return;
     }
@@ -415,7 +422,7 @@ export function apply(ctx, rawConfig) {
       target = join(root, `${slug}-${sessionId.slice(-4)}`);
     }
 
-    store.set(sessionId, target, false);
+    store.set(sessionId, target, false, entry.at);
     scheduleSave();
 
     try {
@@ -425,7 +432,7 @@ export function apply(ctx, rawConfig) {
       if (config.verbose) info_(ctx, `renamed ${previous} -> ${target}`);
     } catch (error) {
       // Roll the mapping back so the model keeps writing into a real directory.
-      store.set(sessionId, previous, false);
+      store.set(sessionId, previous, false, entry.at);
       scheduleSave();
       warn(ctx, `rename failed (${messageOf(error)}), keeping ${previous}`);
     }
@@ -618,7 +625,9 @@ export function apply(ctx, rawConfig) {
         try {
           /** @type {Record<string, string>} */
           const sessions = {};
-          for (const [id, entry] of store.allEntries()) sessions[id] = entry.dir;
+          for (const [id, entry] of store.allEntries()) {
+            sessions[id] = { dir: entry.dir, at: entry.at ?? null };
+          }
           const body = JSON.stringify({ sessions });
           response.writeHead(200, {
             'content-type': 'application/json; charset=utf-8',

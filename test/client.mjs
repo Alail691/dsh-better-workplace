@@ -187,6 +187,17 @@ check(
   internals.SESSION_ROUTE,
 );
 
+// ── A map row may be a bare path or { dir, at } ────────────────────
+
+const { resolveStamp } = internals;
+const began = new Date(2026, 2, 4, 5, 6, 7).getTime();
+
+check('reads the instant the host published', resolveStamp({ dir: 'C:\\w\\build-a-scraper', at: began }) === '2026-03-04 05:06:07', resolveStamp({ dir: 'C:\\w\\build-a-scraper', at: began }));
+check('falls back to the folder name when no instant', resolveStamp({ dir: 'C:\\w\\20261130150441' }) === '2026-11-30 15:04:41');
+check('accepts a bare path row', resolveStamp('C:\\w\\20261130150441') === '2026-11-30 15:04:41');
+check('gives up on a semantic name without an instant', resolveStamp({ dir: 'C:\\w\\build-a-scraper' }) === null);
+check('gives up on an empty row', resolveStamp(null) === null);
+
 // ── Result ─────────────────────────────────────────────────────────
 
 if (failures > 0) {
