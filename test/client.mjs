@@ -198,6 +198,37 @@ check('accepts a bare path row', resolveStamp('C:\\w\\20261130150441') === '2026
 check('gives up on a semantic name without an instant', resolveStamp({ dir: 'C:\\w\\build-a-scraper' }) === null);
 check('gives up on an empty row', resolveStamp(null) === null);
 
+// ── A blank conversation is stamped with the moment it is read ────
+
+const { summaryStamp } = internals;
+const blankCtx = {
+  slots: { inject: () => () => {}, register: () => () => {} },
+  get: (name) => (name === 'sessions'
+    ? {
+        list: {
+          getSnapshot: () => ({
+            byId: {
+              'sess-blank': { blank: true, updatedAt: 1764540300000 },
+              'sess-chat': { blank: false, updatedAt: 1764540300000 },
+            },
+          }),
+        },
+      }
+    : undefined),
+};
+exported.apply(blankCtx);
+
+const blankStamp = summaryStamp('sess-blank');
+const chatStamp = summaryStamp('sess-chat');
+const today = new Date();
+const pad = (n) => String(n).padStart(2, '0');
+const todayPrefix = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
+
+check('a blank conversation is not dated by updatedAt', blankStamp !== '2025-12-01 05:25:00', String(blankStamp));
+check('a blank conversation carries the current date', typeof blankStamp === 'string' && blankStamp.startsWith(todayPrefix), String(blankStamp));
+check('a real conversation still uses its updatedAt', chatStamp === formatStamp(1764540300000), String(chatStamp));
+check('an unknown session yields nothing', summaryStamp('sess-nope') === null);
+
 // ── Result ─────────────────────────────────────────────────────────
 
 if (failures > 0) {

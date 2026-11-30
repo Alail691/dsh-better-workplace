@@ -88,6 +88,14 @@ own `session_projcache` for a row that predates the field. The card's relative
 line is hidden for session cards only — the Workspace card has no session folder
 and keeps its wording.
 
+A conversation you have not written in yet has no folder, and DSH reports its
+`updatedAt` as `Math.max(header.createdAt, lastPromptAt ?? 0)` — for a blank
+session that is the moment the window was *first* opened, because DSH hands the
+same blank session back until a prompt is sent. Printing it would date a
+conversation opened today in the past, so a blank session is stamped with the
+moment the card is read, which is also the instant its folder will be named
+after once the first message lands.
+
 ## Installation
 
 ```bash
@@ -260,7 +268,9 @@ version, not a decision), so the prompt rules cover `echo x > file` instead.
 
 8. **Shell redirection is unchecked.** `echo x > file`, `python script.py --out out.csv` and similar paths are invisible to the tool guard. The injected prompt rules ask the model to `cd` into its session directory first; that is the only defence at this layer.
 
+
 9. **Folder recycling only ever removes empty folders.** A folder is deleted only when it holds nothing but empty category directories — the shell an unused draft leaves behind. One real file anywhere inside it, at any depth, protects the whole folder. Nothing else is ever deleted.
+10. **A blank conversation shows the time you hover it, not a stored time.** DSH keeps one blank session alive and reuses it until you send a prompt, so the session has no meaningful timestamp of its own — its `updatedAt` is the moment that window was first opened, however long ago. The card is therefore stamped with the current instant until the first message arrives; from then on it shows the folder's exact instant, and both agree with the folder name character for character.
 
 ## DSH API Signatures Used
 

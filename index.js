@@ -836,6 +836,16 @@ export function apply(ctx, rawConfig) {
           /** @type {Set<string>} sidecars that gained an instant */
           const touched = new Set();
           for (const [id, entry] of store.allEntries()) {
+            // A row can outlive the folder it names (manual cleanup, a
+            // workspace moved between disks). An empty folder is NOT a signal on
+            // its own: a folder allocated seconds ago is empty by definition.
+            const alive = await stat(entry.dir)
+              .then((info) => info.isDirectory())
+              .catch(() => false);
+            if (!alive) {
+              store.remove(id);
+              continue;
+            }
             const at = entry.at ?? await persistedCreatedAt(id);
             if (at !== undefined && at !== null && entry.at !== at) {
               store.stamp(id, at);
