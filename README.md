@@ -103,8 +103,8 @@ dsh plugin --profile web add github:Alail691/dsh-better-workplace
 `add` 之后的参数会原样交给 pnpm，所以仓库地址、`https://` 链接、本地目录、`.tgz` 文件都能用：
 
 ```bash
-# 从 Release 里的 tgz 安装（不需要 git）
-dsh plugin --profile web add https://github.com/Alail691/dsh-better-workplace/releases/latest/download/dsh-better-workplace-1.4.2.tgz
+# 从 Release 里的 tgz 安装（不需要 git，把 <版本> 换成 Release 页面上的实际文件名）
+dsh plugin --profile web add https://github.com/Alail691/dsh-better-workplace/releases/latest/download/dsh-better-workplace-<版本>.tgz
 
 # 从本地目录安装
 dsh plugin --profile web add /path/to/dsh-better-workplace
@@ -141,6 +141,18 @@ ln -s /路径/dsh-better-workplace ~/.dsh/profiles/web/node_modules/dsh-better-w
     }
   }
 }
+```
+
+每个 [Release](https://github.com/Alail691/dsh-better-workplace/releases) 都附带三个文件，可以离线校验后再安装：
+
+| 文件 | 用途 |
+| --- | --- |
+| `dsh-better-workplace-<版本>.tgz` | npm 产物，可直接被 pnpm / `dsh plugin add` 安装 |
+| `dsh-better-workplace-<版本>.zip` | 源码压缩包，想改代码或对比差异时用 |
+| `SHA256SUMS` | 上面两个文件的 SHA-256 |
+
+```bash
+sha256sum -c SHA256SUMS     # 全部 OK 再装
 ```
 
 ### 安装前先确认 profile 能装包

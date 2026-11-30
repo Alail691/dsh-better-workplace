@@ -135,8 +135,8 @@ dsh plugin --profile web add github:Alail691/dsh-better-workplace
 Everything after `add` is handed to pnpm unchanged, so a repository address, an `https://` link, a local directory, or a `.tgz` all work:
 
 ```bash
-# From the .tgz attached to a release (no git required)
-dsh plugin --profile web add https://github.com/Alail691/dsh-better-workplace/releases/latest/download/dsh-better-workplace-1.4.2.tgz
+# From the .tgz attached to a release (no git required; replace <version> with the file name on the release page)
+dsh plugin --profile web add https://github.com/Alail691/dsh-better-workplace/releases/latest/download/dsh-better-workplace-<version>.tgz
 
 # From a local checkout
 dsh plugin --profile web add /path/to/dsh-better-workplace
@@ -173,6 +173,18 @@ Then name the package in the profile's `package.json`:
     }
   }
 }
+```
+
+Every [release](https://github.com/Alail691/dsh-better-workplace/releases) ships three files, so the download can be checked before it is installed:
+
+| File | Purpose |
+| --- | --- |
+| `dsh-better-workplace-<version>.tgz` | the npm artifact, installable by pnpm or `dsh plugin add` |
+| `dsh-better-workplace-<version>.zip` | the source archive, for reading or diffing |
+| `SHA256SUMS` | SHA-256 of both files above |
+
+```bash
+sha256sum -c SHA256SUMS     # expect OK for both files
 ```
 
 ### Make sure the profile can install anything at all
