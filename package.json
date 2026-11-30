@@ -1,18 +1,54 @@
 {
   "name": "dsh-better-workplace",
-  "version": "0.1.0",
-  "description": "Per-session isolated subdirectories for DSH workplace — each chat gets its own workspace",
+  "version": "1.1.0",
+  "description": "Per-session workspace subdirectories for DSH — every conversation writes into its own categorized folder instead of littering the workplace root",
   "type": "module",
   "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "lib/dir-namer.js",
+    "lib/path-utils.js",
+    "lib/session-store.js",
+    "locale/en.json",
+    "locale/zh.json",
+    "icon.svg",
+    "README.md"
+  ],
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
-    }
+    },
+    "manifestVersion": 1
   },
-  "keywords": ["dsh", "dsh-plugin", "workplace", "session", "isolation"],
+  "scripts": {
+    "test": "node test/harness.mjs",
+    "check": "node --check index.js && node --check lib/dir-namer.js && node --check lib/path-utils.js && node --check lib/session-store.js"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "workspace",
+    "session",
+    "isolation",
+    "organization"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Alail691/dsh-better-workplace"
-  }
+    "url": "git+https://github.com/Alail691/dsh-better-workplace.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Alail691/dsh-better-workplace/issues"
+  },
+  "homepage": "https://github.com/Alail691/dsh-better-workplace#readme"
 }

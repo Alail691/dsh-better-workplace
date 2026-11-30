@@ -1,240 +1,540 @@
 /**
- * dsh-better-workplace — Per-session isolated workspace subdirectories.
+ * dsh-better-workplace — per-session workspace subdirectories for DSH.
  *
- * Each DSH session gets its own subdirectory under the workplace root,
- * with category subdirectories (docs/src/data/assets/tmp). The plugin
- * uses three mechanisms:
+ * PROBLEM
+ *   A DSH agent writes every generated file into the workplace root, so after a
+ *   few dozen conversations the root is an unnavigable pile of scripts, CSVs and
+ *   screenshots with no link back to the conversation that produced them.
  *
- *   1. session/created  → generate dir name + create subdirectories
- *   2. systemPrompt     → inject file-placement rules
- *   3. tools.guard()    → deny writes to the root workplace
+ * SOLUTION
+ *   Each session gets its own subdirectory inside the workplace root, with
+ *   category folders (docs/src/data/assets/tmp). Four cooperating layers:
  *
- * Config (from cordis.patch.yml or profile-level override):
- *   guardEnabled   : boolean = true
- *   categoryDirs   : string[] = ['docs','src','data','assets','tmp']
- *   namingStrategy : 'semantic' | 'timestamp' = 'semantic'
+ *     1. session/created        — create the session directory + categories
+ *     2. session/event          — rename the timestamp fallback to a semantic
+ *                                 slug as soon as the first user message exists
+ *     3. systemPrompt.context   — tell this specific agent where its directory
+ *                                 is, on every assembly
+ *     4. tools.guard            — reject stray root-level writes and any write
+ *                                 into a sibling session's directory
  *
- * Compatible with DSH >=0.9 (tested on DSH desktop profile).
+ * WHY NOT CHANGE THE WORKING DIRECTORY
+ *   `SessionHeader.cwd` is immutable once a session is created, so a plugin
+ *   cannot move a live session into its subdirectory. `workingDirectory.set()`
+ *   would only change the model-visible cwd, not the header, and it would break
+ *   the user's own expectation that the conversation edits the workspace they
+ *   opened. The spec therefore asks for *soft* isolation — prompt plus tool
+ *   layer — and that is what this plugin does.
+ *
+ * WHY NOT fs/write-intent
+ *   `fs/write-intent` is an optimistic-concurrency slot: it carries the expected
+ *   `FsVersion` into `writeText()`. Returning there cannot veto a write, so a
+ *   filesystem-layer backstop is not expressible in this DSH build. Shell
+ *   redirection therefore stays unguarded by design; the prompt rules cover it.
+ *
+ * VERIFIED API SURFACE (DSH desktop build, cordis-inspect + app.asar sources)
+ *   'session/created'  (this: Scoped<Session>, session: Session): void
+ *   'session/event'    (this: Scoped<Session>, session: Session, event: SessionEvent): void
+ *   'agent/created'    ({ agent: Agent, source: SessionStartSource, signal? }): void | Promise<void>
+ *   'session/disposed' (this: Scoped<Session>, session: Session): void
+ *   Session.header: SessionHeader { id, createdAt, cwd?, parentSession?, origin?, ... }
+ *   Agent         { id: SessionId, session: Session, ... }
+ *   systemPrompt.context({ name, order, text: (ctx: AssembleContext) => string })
+ *   tools.guard((execution: ToolExecution) => string | { reason } | undefined)
+ *   AssembleContext is built by `assembleContextFor(agent) => { agent, scope: agent }`
+ *
+ * NOTE ON NAMING
+ *   `SessionHeader` carries no `title` field in this build, so the directory name
+ *   is derived from the first user message; the creation-time directory is the
+ *   `YYYY-MM-DD-hash6` fallback and is renamed once that message arrives.
  */
 
-import { join, resolve, normalize } from 'node:path';
-import { mkdir } from 'node:fs/promises';
-import { generateDirName } from './lib/dir-namer.js';
-import { extractPath, isInside, isInsideAny } from './lib/path-utils.js';
-import * as sessionStore from './lib/session-store.js';
+import { join, resolve } from 'node:path';
+import { mkdir, rename, stat } from 'node:fs/promises';
+import { generateDirName, slugify } from './lib/dir-namer.js';
+import {
+  extractWritePath,
+  resolveTargetPath,
+  normalizePath,
+  isInside,
+  isInsideAnyOf,
+  relativeDisplay,
+} from './lib/path-utils.js';
+import * as store from './lib/session-store.js';
 
+/** Plugin identity used by the Loader row (`- id: better-workplace`). */
 export const name = 'dsh-better-workplace';
 
 /**
- * Inject dependencies. The 'sessions' service is optional (we work
- * without it), but it lets us look up sessions that were created
- * before this plugin loaded (e.g. restored sessions).
+ * Services this plugin needs before it can mount.
+ *
+ * Cordis normalizes `inject` as a name→config map (an array shorthand for
+ * `{ name: null }`), so there is no separate "optional" list: `workingDirectory`
+ * and `sessions` are read through `ctx.get()` instead, which keeps the plugin
+ * mountable in a composition that omits either of them.
  */
-export const inject = {
-  optional: ['sessions', 'workingDirectory'],
+export const inject = ['tools', 'systemPrompt'];
+
+/** Sidecar filename placed in the workplace root. */
+const SIDECAR = '.dsh-better-workplace.json';
+
+/** Defaults mirroring `cordis.patch.yml`. */
+const DEFAULTS = {
+  guardEnabled: true,
+  categoryDirs: ['docs', 'src', 'data', 'assets', 'tmp'],
+  namingStrategy: 'semantic',
+  workplaceRoot: '',
+  allowRootFiles: [],
+  locale: 'zh',
+  verbose: false,
+};
+
+/** Human-readable purpose of each category folder. */
+const CATEGORY_TEXT = {
+  zh: {
+    docs: '文档、报告、说明、方案',
+    src: '代码、脚本、可执行产物',
+    data: '数据、CSV、JSON、中间结果',
+    assets: '图片、音视频、静态资源',
+    tmp: '临时文件、日志、草稿',
+  },
+  en: {
+    docs: 'documents, reports, notes, plans',
+    src: 'source code, scripts, build output',
+    data: 'datasets, CSV, JSON, intermediate results',
+    assets: 'images, audio/video, static assets',
+    tmp: 'temporary files, logs, scratch work',
+  },
 };
 
 /**
- * Plugin entry point.
+ * Mount the plugin.
  *
  * @param {import('cordis').Context} ctx
- * @param {object} [config]
+ * @param {object} [rawConfig] row config from `cordis.patch.yml`
  */
-export function apply(ctx, config = {}) {
-  const {
-    guardEnabled = true,
-    categoryDirs = ['docs', 'src', 'data', 'assets', 'tmp'],
-    namingStrategy = 'semantic',
-  } = config;
+export function apply(ctx, rawConfig) {
+  const config = normalizeConfig(rawConfig);
 
-  // ── Resolve workplace root ──────────────────────────────────────
-  const workplaceRoot = resolveWorkplaceRoot(ctx);
+  const categories = config.categoryDirs.length > 0 ? config.categoryDirs : DEFAULTS.categoryDirs;
+  const locale = config.locale === 'en' ? 'en' : 'zh';
+  const text = CATEGORY_TEXT[locale];
 
-  // ── 1. Session creation → workspace subdirectory ─────────────────
+  // ── Workplace root ────────────────────────────────────────────────
   //
-  // WHY here (not agent/created): SessionHeader.cwd is immutable after
-  // the session is created, and this is the earliest point where we
-  // have a Session object with its id and createdAt. The directory
-  // name is derived from the timestamp (no title available yet) because
-  // session titles are assigned AFTER the first user message, well past
-  // this event.
-  //
-  // Subdirectories are created synchronously so the working directory
-  // is ready before the agent issues its first tool call.
+  // Two roots matter. `defaultRoot` is the deployment-wide default from the
+  // working-directory owner; it anchors the sidecar file and acts as the base
+  // for sessions whose header carries no cwd. Each session may still declare
+  // its own cwd, and that per-session root wins.
 
-  ctx.on('session/created', function (session) {
-    const dirName = generateDirName({
-      createdAt: session.header.createdAt,
-      strategy: namingStrategy,
-    });
+  const defaultRoot = resolve(
+    config.workplaceRoot
+      || ctx.get('workingDirectory')?.defaultDirectory
+      || process.cwd(),
+  );
 
-    const dirPath = join(workplaceRoot, dirName);
+  const sidecarPath = join(defaultRoot, SIDECAR);
 
-    // Fire-and-forget: create dirs in background. Errors are logged
-    // but must not crash the session.
-    createWorkspace(dirPath, categoryDirs).catch(err => {
-      ctx.logger?.warn?.(`[better-workplace] Failed to create workspace ${dirPath}: ${err.message}`);
-    });
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let saveTimer = null;
 
-    sessionStore.set(String(session.id), dirPath);
-
-    // Clean up when the session is disposed (fiber-based teardown).
-    // DSH sessions are fiber-owned; when the owning fiber disposes,
-    // the session is removed from the store. We piggyback on that
-    // by removing our mapping inside a teardown hook.
-    ctx.effect?.(() => () => {
-      sessionStore.remove(String(session.id));
-    });
-  });
-
-  // ── 2. System prompt → file placement rules ─────────────────────
-  //
-  // Inject a section that tells the model:
-  //   - Its session workspace path
-  //   - What each category subdirectory is for
-  //   - NEVER write to the root workplace
-  //
-  // Order 9000 places this near the end of the system prompt, after
-  // core identity sections but before tool instruction sections (which
-  // typically occupy the 10000+ range).
-
-  const categoryDescriptions = categoryDirs.map(d => {
-    const descs = {
-      docs: 'documentation, reports, and text files',
-      src: 'source code, scripts, and executables',
-      data: 'datasets, CSVs, JSON, and data files',
-      assets: 'images, media, and static assets',
-      tmp: 'temporary files, logs, and scratch files',
-    };
-    return `  - \`${d}/\` — ${descs[d] || 'miscellaneous files'}`;
-  }).join('\n');
-
-  ctx.systemPrompt.section({
-    name: 'better-workplace',
-    order: 9000,
-    text: `## Session Workspace Rules
-
-You have a **dedicated session workspace subdirectory**. Every new file you create MUST go inside your session directory, NOT in the root workplace folder.
-
-Your session directory contains these category subdirectories:
-${categoryDescriptions}
-
-**Rules:**
-1. ALWAYS use your session subdirectory as the base path for new files.
-2. Place files in the appropriate category subdirectory (e.g., \`src/\` for code, \`data/\` for data).
-3. NEVER write files directly to the root workplace directory.
-4. Use relative paths or your full session path — but never the root.`,
-  });
-
-  // ── 3. Tool guard — intercept root workplace writes ─────────────
-  //
-  // A monotonic guard that runs BEFORE every tool call. When the model
-  // tries to write a file whose path falls inside the workplace root
-  // but OUTSIDE any session subdirectory, the guard denies the call
-  // and tells the model the correct path.
-  //
-  // This is the "硬兜底" (hard guard) — it catches what the system
-  // prompt alone may miss, especially from subagent-delegated writes.
-  //
-  // Disable via `{ guardEnabled: false }` for a prompt-only mode.
-
-  if (guardEnabled) {
-    ctx.tools.guard((execution) => {
-      const targetPath = extractPath(execution);
-      if (!targetPath) return; // not a write tool, or no file_path
-
-      const normalized = normalize(targetPath);
-      const root = normalize(workplaceRoot);
-
-      // Only intercept paths inside the workplace root
-      if (!isInside(normalized, root)) return;
-
-      // Allow writes to any session subdirectory
-      if (isInsideAny(normalized, sessionStore.allDirs())) return;
-
-      // Allow writes to category subdirectories within session dirs
-      for (const sessionDir of sessionStore.allDirs()) {
-        if (isInside(normalized, sessionDir)) return;
-      }
-
-      // Deny: the path is in the workplace root, not in a session dir
-      const agentId = execution.agent?.id;
-      const sessionDir = agentId ? sessionStore.get(String(agentId)) : undefined;
-
-      if (sessionDir) {
-        return `File writes must go to your session workspace: \`${sessionDir}/\`\n`
-          + `Place files in the appropriate subdirectory (${categoryDirs.map(d => d + '/').join(', ')}).`;
-      }
-
-      return 'No session workspace is active. Please create a session directory first.';
-    });
+  /** Debounced sidecar flush — session churn must not write per event. */
+  function scheduleSave() {
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      store.save(sidecarPath).catch((error) => {
+        warn(ctx, `sidecar write failed: ${messageOf(error)}`);
+      });
+    }, 1500);
   }
 
-  // ── Bootstrap: register existing sessions (e.g. restored on restart) ──
-  //
-  // After a DSH restart, sessions may be restored before this plugin
-  // loads. Walk the sessions service to assign workspaces.
+  // Restore the previous run's mapping before any session event can fire.
+  // Synchronous: a restored session must reuse its old directory, and
+  // `session/created` cannot await this.
+  store.loadSync(sidecarPath);
 
-  if (ctx.sessions) {
-    for (const session of ctx.sessions.list()) {
-      if (!sessionStore.get(String(session.id))) {
-        const dirName = generateDirName({
-          createdAt: session.header.createdAt,
-          strategy: namingStrategy,
-        });
-        const dirPath = join(workplaceRoot, dirName);
-        sessionStore.set(String(session.id), dirPath);
-        createWorkspace(dirPath, categoryDirs).catch(() => {});
+  /**
+   * Effective workplace root for one session.
+   *
+   * @param {{ header?: { cwd?: string } } | undefined} session
+   * @returns {string} absolute path
+   */
+  function rootFor(session) {
+    const cwd = session?.header?.cwd;
+    return typeof cwd === 'string' && cwd.length > 0 ? resolve(cwd) : defaultRoot;
+  }
+
+  /**
+   * Read the plain text of a message's content blocks.
+   *
+   * @param {{ content?: readonly { type?: string, text?: string }[] } | undefined} message
+   * @returns {string}
+   */
+  function textOfMessage(message) {
+    const content = message?.content;
+    if (!Array.isArray(content)) return '';
+    return content
+      .filter((block) => block && block.type === 'text' && typeof block.text === 'string')
+      .map((block) => block.text)
+      .join('\n')
+      .trim();
+  }
+
+  /**
+   * Whether a directory path is already taken by a different session.
+   *
+   * @param {string} candidate absolute path
+   * @param {string} sessionId
+   * @returns {boolean}
+   */
+  function takenByOther(candidate, sessionId) {
+    const needle = normalizePath(candidate);
+    for (const [id, entry] of store.allEntries()) {
+      if (id === sessionId) continue;
+      if (normalizePath(entry.dir) === needle) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Create (or reuse) the workspace for a session and its category folders.
+   *
+   * A subagent inherits the directory of its parent session instead of getting
+   * its own: subagent work belongs to the conversation that spawned it.
+   *
+   * @param {object} session live Session
+   * @param {string} [hintText] title or first message, when known
+   * @returns {Promise<string>} absolute workspace directory
+   */
+  async function ensureWorkspace(session, hintText) {
+    const sessionId = String(session?.id ?? '');
+    if (sessionId.length === 0) throw new Error('session has no id');
+
+    const existing = store.get(sessionId);
+    if (existing) return existing.dir;
+
+    // Subagents share their parent's workspace.
+    const parentId = session?.header?.parentSession;
+    if (parentId !== undefined && parentId !== null) {
+      const parentDir = store.dirOf(String(parentId));
+      if (parentDir) {
+        store.set(sessionId, parentDir, false);
+        scheduleSave();
+        return parentDir;
       }
     }
+
+    const root = rootFor(session);
+    const createdAt = Number(session?.header?.createdAt) || Date.now();
+    const { dirName, semantic } = generateDirName({
+      text: hintText,
+      createdAt,
+      strategy: config.namingStrategy,
+      fallbackKey: sessionId,
+    });
+
+    let candidate = join(root, dirName);
+    if (takenByOther(candidate, sessionId)) {
+      candidate = join(root, `${dirName}-${sessionId.slice(-4)}`);
+    }
+
+    store.set(sessionId, candidate, !semantic);
+    scheduleSave();
+
+    await mkdir(candidate, { recursive: true });
+    await Promise.all(
+      categories.map((category) => mkdir(join(candidate, category), { recursive: true })),
+    );
+    return candidate;
   }
+
+  /**
+   * Rename a session workspace from the timestamp fallback to a semantic slug.
+   *
+   * Runs once per session, when the first user message supplies the text. A
+   * failed rename (target exists, permissions) silently keeps the old name —
+   * the mapping is corrected first so the prompt never advertises a path that
+   * was not created.
+   *
+   * @param {object} session
+   * @param {string} bodyText first user message text
+   */
+  async function upgradeName(session, bodyText) {
+    const sessionId = String(session.id);
+    const entry = store.get(sessionId);
+    if (!entry || !entry.auto) return;
+
+    const slug = slugify(bodyText);
+    if (slug.length === 0) return;
+
+    const root = rootFor(session);
+    const previous = entry.dir;
+
+    let target = join(root, slug);
+    if (normalizePath(target) === normalizePath(previous)) {
+      store.set(sessionId, previous, false);
+      scheduleSave();
+      return;
+    }
+    if (takenByOther(target, sessionId)) {
+      target = join(root, `${slug}-${sessionId.slice(-4)}`);
+    }
+
+    store.set(sessionId, target, false);
+    scheduleSave();
+
+    try {
+      const info = await stat(target).catch(() => null);
+      if (info) throw Object.assign(new Error('target exists'), { code: 'EEXIST' });
+      await rename(previous, target);
+      if (config.verbose) info_(ctx, `renamed ${previous} -> ${target}`);
+    } catch (error) {
+      // Roll the mapping back so the model keeps writing into a real directory.
+      store.set(sessionId, previous, false);
+      scheduleSave();
+      warn(ctx, `rename failed (${messageOf(error)}), keeping ${previous}`);
+    }
+  }
+
+  // ── 1. Session lifecycle ──────────────────────────────────────────
+
+  ctx.on('session/created', (session) => {
+    ensureWorkspace(session).catch((error) => {
+      warn(ctx, `workspace creation failed for ${String(session?.id)}: ${messageOf(error)}`);
+    });
+  });
+
+  // Agents reach this after factory setup; restored sessions arrive with no
+  // `session/created` dispatch, so this is where their directory gets ensured.
+  ctx.on('agent/created', (payload) => {
+    const agent = payload?.agent;
+    if (!agent?.session) return;
+    ensureWorkspace(agent.session).catch((error) => {
+      warn(ctx, `workspace creation failed for ${String(agent.id)}: ${messageOf(error)}`);
+    });
+  });
+
+  // The first user-authored message decides the semantic name.
+  ctx.on('session/event', (session, event) => {
+    if (event?.type !== 'user/message') return;
+    const source = event.data?.source;
+    // Skip messages another plugin injected on the model's behalf.
+    if (source && source.kind !== 'user') return;
+    const body = textOfMessage(event.data);
+    if (body.length === 0) return;
+    upgradeName(session, body).catch(() => {});
+  });
+
+  ctx.on('session/disposed', (session) => {
+    const sessionId = String(session?.id ?? '');
+    if (sessionId.length === 0) return;
+    store.remove(sessionId);
+    scheduleSave();
+  });
+
+  // ── 2. Prompt: where this session writes ──────────────────────────
+  //
+  // A dynamic context provider, not a static section: the text must name THIS
+  // session's directory. `AssembleContext` is built by
+  // `assembleContextFor(agent)` as `{ agent, scope: agent }`, so the provider
+  // can recover the SessionId from either field.
+
+  ctx.systemPrompt.context({
+    name: 'better-workplace:session-workspace',
+    order: 125,
+    // Operational, so it survives a composition that trims optional runtime
+    // context — the model must always know where its files belong.
+    required: true,
+    text: (context) => {
+      const agent = context?.agent ?? context?.scope;
+      const sessionId = agent?.id === undefined ? '' : String(agent.id);
+      const dir = sessionId.length > 0 ? store.dirOf(sessionId) : undefined;
+
+      const categoryLines = categories
+        .map((category) => `- \`${category}/\` — ${text[category] ?? 'other files'}`)
+        .join('\n');
+
+      if (!dir) {
+        return [
+          '## 会话工作目录',
+          '本会话的专属子目录正在创建中。在它可用之前，请勿在工作区根目录新建文件。',
+          '分类子目录：',
+          categoryLines,
+        ].join('\n');
+      }
+
+      const session = agent?.session;
+      const root = rootFor(session);
+      const rel = relativeDisplay(root, dir);
+      const guardNote = config.guardEnabled
+        ? '写入工作区根目录会被工具层直接拒绝，因此下列路径不是建议而是要求。'
+        : '当前未启用工具层拦截，请依靠下面的路径规则自行约束。';
+
+      return [
+        '## 会话工作目录',
+        '',
+        `本会话的产出目录：\`${rel}/\`（绝对路径 \`${dir}\`）。`,
+        '',
+        '目录内已预建分类子目录：',
+        categoryLines,
+        '',
+        '规则：',
+        `1. 所有新建文件都写入 \`${rel}/\` 之下，不要写在工作区根目录。`,
+        '2. 按内容选择分类子目录，例如脚本放 `src/`、数据放 `data/`、说明放 `docs/`。',
+        '3. 引用文件时给出完整相对路径，例如 `' + rel + '/src/main.py`。',
+        '4. 一次性草稿放 `tmp/`，不要留在根目录。',
+        '',
+        guardNote,
+      ].join('\n');
+    },
+  });
+
+  // ── 3. Tool guard: keep writes inside the session directory ───────
+
+  if (config.guardEnabled) {
+    ctx.tools.guard((execution) => {
+      const rawPath = extractWritePath(execution);
+      if (rawPath === null) return undefined;
+
+      const agent = execution.agent;
+      const session = agent?.session;
+      const sessionId = agent?.id === undefined ? '' : String(agent.id);
+      const root = rootFor(session);
+      const target = normalizePath(resolveTargetPath(rawPath, root));
+
+      // Outside the workplace entirely: another project, a temp dir, a mount.
+      if (!isInside(target, normalizePath(root))) return undefined;
+
+      // Inside the session's own directory: exactly what we want.
+      const own = sessionId.length > 0 ? store.dirOf(sessionId) : undefined;
+      if (own && isInside(target, normalizePath(own))) return undefined;
+
+      // Inside a sibling session's directory is still a root escape: sessions
+      // must not write into each other's outputs.
+      const allDirs = store.allDirs();
+      if (isInsideAnyOf(target, allDirs)) {
+        return {
+          reason: [
+            '[better-workplace] 该路径属于另一个会话的产出目录。',
+            own
+              ? `本会话目录：\`${relativeDisplay(root, own)}/\``
+              : '本会话目录正在创建中。',
+            '请改为写入本会话自己的目录。',
+          ].join('\n'),
+        };
+      }
+
+      // Root-level bookkeeping files the plugin and DSH itself create.
+      const base = target.slice(normalizePath(root).length).replace(/^\/+/, '');
+      if (base === SIDECAR.toLowerCase() || base.startsWith('.')) return undefined;
+      if (config.allowRootFiles.some((name) => base === name.toLowerCase())) return undefined;
+
+      // Nested inside a pre-existing directory under the root — a repo, a
+      // notes folder, a checkout that was there before this session. That is
+      // the workspace's own structure, not a stray root file, so writes there
+      // stay allowed; only the shallow, root-level surface is policed.
+      if (base.split('/').length > 1) return undefined;
+
+      // A directory the user asked for explicitly is still a root entry; only
+      // files are blocked so `mkdir assets` style work stays possible.
+      if (rawPath.endsWith('/') || rawPath.endsWith('\\')) return undefined;
+
+      const rel = own ? relativeDisplay(root, own) : null;
+      const categoryList = categories.map((category) => `\`${category}/\``).join(', ');
+
+      return {
+        reason: [
+          '[better-workplace] 不允许把文件直接写在工作区根目录。',
+          rel
+            ? `本会话产出目录：\`${rel}/\`。请把目标路径改为 \`${rel}/<分类>/<文件名>\`。`
+            : '本会话产出目录正在创建中，请稍后重试。',
+          `可用分类：${categoryList}。`,
+          '若该文件确实必须位于根目录，请在插件配置的 allowRootFiles 中加入其文件名。',
+        ].join('\n'),
+      };
+    });
+  }
+
+  // ── Teardown ──────────────────────────────────────────────────────
+  //
+  // `ctx.on` effects are disposed with the fiber; only the pending sidecar
+  // timer needs an explicit owner.
+
+  ctx.effect(() => () => {
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+  });
 }
 
 // ═══════════════════════════════════════════════════════════════════
-// Internal helpers
+// Helpers
 // ═══════════════════════════════════════════════════════════════════
 
 /**
- * Resolve the workplace root directory.
+ * Merge raw row config over the defaults, dropping malformed values.
  *
- * Priority:
- *   1. config.workplaceRoot (explicit)
- *   2. workingDirectory.defaultDirectory (DSH setting)
- *   3. session root from the first session's cwd (inference)
- *   4. process.cwd() absolute path (last resort)
- *
- * @param {import('cordis').Context} ctx
- * @returns {string} absolute path
+ * @param {unknown} raw
+ * @returns {typeof DEFAULTS}
  */
-function resolveWorkplaceRoot(ctx) {
-  // config override
-  if (ctx.config?.workplaceRoot) {
-    return resolve(ctx.config.workplaceRoot);
-  }
+function normalizeConfig(raw) {
+  const input = raw && typeof raw === 'object' ? /** @type {Record<string, unknown>} */ (raw) : {};
+  const categoryDirs = Array.isArray(input.categoryDirs)
+    ? input.categoryDirs.filter((value) => typeof value === 'string' && /^[A-Za-z0-9._-]+$/.test(value))
+    : DEFAULTS.categoryDirs;
+  const allowRootFiles = Array.isArray(input.allowRootFiles)
+    ? input.allowRootFiles.filter((value) => typeof value === 'string' && value.length > 0)
+    : [];
 
-  // DSH default workplace directory
-  if (ctx.workingDirectory?.defaultDirectory) {
-    return resolve(ctx.workingDirectory.defaultDirectory);
-  }
-
-  // Fallback: process cwd
-  return resolve(process.cwd());
+  return {
+    guardEnabled: input.guardEnabled !== false,
+    categoryDirs,
+    namingStrategy: input.namingStrategy === 'timestamp' ? 'timestamp' : 'semantic',
+    workplaceRoot: typeof input.workplaceRoot === 'string' ? input.workplaceRoot : '',
+    allowRootFiles,
+    locale: input.locale === 'en' ? 'en' : 'zh',
+    verbose: input.verbose === true,
+  };
 }
 
 /**
- * Create all category subdirectories inside a session workspace.
- *
- * @param {string} dirPath  — absolute path to session workspace
- * @param {string[]} categories — subdirectory names
+ * @param {unknown} error
+ * @returns {string}
  */
-async function createWorkspace(dirPath, categories) {
-  // Create the session directory first
-  await mkdir(dirPath, { recursive: true });
+function messageOf(error) {
+  if (error && typeof error === 'object' && 'message' in error) {
+    const message = /** @type {{ message?: unknown }} */ (error).message;
+    if (typeof message === 'string') return message;
+  }
+  return String(error);
+}
 
-  // Create each category subdirectory in parallel
-  await Promise.all(
-    categories.map(sub =>
-      mkdir(join(dirPath, sub), { recursive: true })
-    )
-  );
+/**
+ * @param {object} ctx
+ * @param {string} line
+ */
+function warn(ctx, line) {
+  try {
+    if (typeof ctx.logger?.warn === 'function') {
+      ctx.logger.warn(`[better-workplace] ${line}`);
+      return;
+    }
+  } catch {}
+  try { console.warn(`[better-workplace] ${line}`); } catch {}
+}
+
+/**
+ * @param {object} ctx
+ * @param {string} line
+ */
+function info_(ctx, line) {
+  try {
+    if (typeof ctx.logger?.info === 'function') {
+      ctx.logger.info(`[better-workplace] ${line}`);
+      return;
+    }
+  } catch {}
+  try { console.log(`[better-workplace] ${line}`); } catch {}
 }

@@ -1,6 +1,7 @@
 {
   "$schema": "https://cordis.js.org/locale.schema.json",
-  "better-workplace.section.name": "Session Workspace Rules",
-  "better-workplace.guard.denial.withDir": "File writes must go to your session workspace: `{path}/`\nPlace files in the appropriate subdirectory ({categories}).",
-  "better-workplace.guard.denial.noDir": "No session workspace is active. Please create a session directory first."
+  "meta": {
+    "title": "Better Workplace",
+    "description": "Gives every DSH session its own subdirectory with docs/src/data/assets/tmp category folders. A session-scoped prompt context tells the model where its files belong, and a tool guard rejects file writes that land in the workplace root."
+  }
 }

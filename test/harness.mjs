@@ -1,0 +1,342 @@
+/**
+ * Harness for the plugin, without DSH.
+ *
+ * A minimal Context stand-in mounts the real plugin and drives the same events
+ * DSH dispatches, so directory creation, renaming, prompt rendering and guard
+ * decisions can be asserted in milliseconds instead of restarting the app.
+ *
+ * Run: node test/harness.mjs
+ */
+
+import { mkdtemp, rm, mkdir, writeFile, readdir, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const pluginUrl = pathToFileURL(join(import.meta.dirname, '..', 'index.js')).href;
+
+/** @type {string[]} */
+const results = [];
+
+/**
+ * @param {string} name
+ * @param {boolean} ok
+ * @param {string} [detail]
+ */
+function check(name, ok, detail = '') {
+  results.push(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${detail}` : ''}`);
+  return ok;
+}
+
+/**
+ * Build a fake Context exposing exactly the surface the plugin touches.
+ *
+ * @param {string} root workplace root the plugin should adopt
+ */
+function makeContext(root) {
+  /** @type {Map<string, Function[]>} */
+  const handlers = new Map();
+  /** @type {Map<string, Function>} */
+  const contexts = new Map();
+  /** @type {Array<Function>} */
+  const guards = [];
+  /** @type {Array<Function>} */
+  const effects = [];
+
+  const ctx = {
+    logger: { warn() {}, info() {} },
+    /** Cordis service lookup, used for the optional dependencies. */
+    get(name) {
+      if (name === 'workingDirectory') return { defaultDirectory: root, get: () => root };
+      return undefined;
+    },
+    on(event, handler) {
+      const list = handlers.get(event) ?? [];
+      list.push(handler);
+      handlers.set(event, list);
+      return () => {};
+    },
+    systemPrompt: {
+      context(spec) {
+        contexts.set(spec.name, spec.text);
+        return () => {};
+      },
+      section() { return () => {}; },
+    },
+    tools: {
+      guard(fn) {
+        guards.push(fn);
+        return () => {};
+      },
+    },
+    effect(fn) {
+      const disposer = fn();
+      effects.push(disposer);
+      return () => {};
+    },
+  };
+
+  return {
+    ctx,
+    /** Emit like DSH: every listener runs, errors are the plugin's problem. */
+    async emit(event, ...args) {
+      for (const handler of handlers.get(event) ?? []) {
+        await handler(...args);
+      }
+    },
+    /** Render the plugin's context contribution for one agent. */
+    renderContext(agent) {
+      const text = contexts.get('better-workplace:session-workspace');
+      return typeof text === 'function' ? text({ agent, scope: agent }) : String(text ?? '');
+    },
+    /** Ask every guard, first denial wins (mirrors tools.guard semantics). */
+    guard(execution) {
+      for (const fn of guards) {
+        const verdict = fn(execution);
+        if (verdict !== undefined && verdict !== null) {
+          return typeof verdict === 'string' ? { reason: verdict } : verdict;
+        }
+      }
+      return undefined;
+    },
+  };
+}
+
+/**
+ * @param {string} id
+ * @param {{ cwd?: string, createdAt?: number, parentSession?: string }} [header]
+ */
+function makeSession(id, header = {}) {
+  return {
+    id,
+    header: { id, createdAt: Date.now(), ...header },
+  };
+}
+
+/**
+ * @param {object} session
+ * @param {string} text
+ */
+function userMessageEvent(session, text) {
+  return {
+    type: 'user/message',
+    data: {
+      id: 'msg-1',
+      role: 'user',
+      source: { kind: 'user' },
+      content: [{ type: 'text', text }],
+    },
+  };
+}
+
+/** @param {string} dir */
+async function listDirs(dir) {
+  const names = await readdir(dir, { withFileTypes: true }).catch(() => []);
+  return names.filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
+}
+
+async function main() {
+  const sandbox = await mkdtemp(join(tmpdir(), 'bwp-'));
+
+  try {
+    // ── Case 1: creation uses the timestamp fallback, then renames ──────
+    {
+      const root = join(sandbox, 'case1');
+      await mkdir(root, { recursive: true });
+      const harness = makeContext(root);
+      const plugin = await import(pluginUrl);
+      plugin.apply(harness.ctx, { guardEnabled: true, namingStrategy: 'semantic' });
+
+      const session = makeSession('sess-alpha', { cwd: root, createdAt: Date.parse('2026-03-04T05:06:07Z') });
+      await harness.emit('session/created', session);
+      await new Promise((r) => setTimeout(r, 50));
+
+      const afterCreate = await listDirs(root);
+      check('session/created makes exactly one directory', afterCreate.length === 1, afterCreate.join(','));
+      check(
+        'fallback name is YYYY-MM-DD-hash6',
+        /^\d{4}-\d{2}-\d{2}-[0-9a-f]{6}$/.test(afterCreate[0] ?? ''),
+        afterCreate[0],
+      );
+
+      const dirPath = join(root, afterCreate[0]);
+      const categories = await listDirs(dirPath);
+      check(
+        'category folders created',
+        ['assets', 'data', 'docs', 'src', 'tmp'].every((name) => categories.includes(name)),
+        categories.join(','),
+      );
+
+      await harness.emit('session/event', session, userMessageEvent(session, '帮我写一个 Python 爬虫抓取商品数据'));
+      await new Promise((r) => setTimeout(r, 80));
+
+      const afterRename = await listDirs(root);
+      check('timestamp name renamed to a semantic slug', afterRename.length === 1 && afterRename[0] !== afterCreate[0], afterRename.join(','));
+      check('slug is ascii kebab', /^[a-z0-9]+(-[a-z0-9]+)*$/.test(afterRename[0] ?? ''), afterRename[0]);
+      const renamedCategories = await listDirs(join(root, afterRename[0]));
+      check('categories survive the rename', renamedCategories.length >= 5, renamedCategories.join(','));
+
+      const prompt = harness.renderContext({ id: 'sess-alpha', session });
+      check('prompt names the session directory', prompt.includes(afterRename[0]), prompt.split('\n')[2] ?? '');
+      check('prompt lists the categories', prompt.includes('src/') && prompt.includes('docs/'), '');
+    }
+
+    // ── Case 2: guard decisions ────────────────────────────────────────
+    {
+      const root = join(sandbox, 'case2');
+      await mkdir(root, { recursive: true });
+      const harness = makeContext(root);
+      const plugin = await import(pluginUrl);
+      plugin.apply(harness.ctx, { guardEnabled: true });
+
+      const session = makeSession('sess-beta', { cwd: root });
+      await harness.emit('session/created', session);
+      await new Promise((r) => setTimeout(r, 50));
+      const dir = (await listDirs(root))[0];
+      const agent = { id: 'sess-beta', session };
+
+      const rootWrite = harness.guard({ name: 'write', arguments: { file_path: 'notes.md', content: 'x' }, agent });
+      check('root write is denied', rootWrite !== undefined, rootWrite?.reason?.split('\n')[0]);
+
+      const absRootWrite = harness.guard({ name: 'ops_write_file', arguments: { path: join(root, 'a.txt'), content: 'x' }, agent });
+      check('absolute root write is denied', absRootWrite !== undefined);
+
+      const insideWrite = harness.guard({ name: 'write', arguments: { file_path: join(dir, 'src', 'main.py'), content: 'x' }, agent });
+      check('write inside own directory is allowed', insideWrite === undefined);
+
+      const relInside = harness.guard({ name: 'write', arguments: { file_path: `${dir}/data/t.csv`, content: 'x' }, agent });
+      check('relative-style path inside own directory is allowed', relInside === undefined);
+
+      const outsideRoot = harness.guard({ name: 'write', arguments: { file_path: 'C:/Temp/other.txt', content: 'x' }, agent });
+      check('write outside the workplace is allowed', outsideRoot === undefined);
+
+      const sidecar = harness.guard({ name: 'write', arguments: { file_path: '.dsh-better-workplace.json', content: '{}' }, agent });
+      check('plugin sidecar is allowed', sidecar === undefined);
+
+      const readOnly = harness.guard({ name: 'read', arguments: { file_path: 'notes.md' }, agent });
+      check('read of root is allowed', readOnly === undefined);
+
+      const bash = harness.guard({ name: 'ops_bash', arguments: { command: 'echo hi > a.txt' }, agent });
+      check('shell tool is not intercepted', bash === undefined);
+
+      // The workspace usually contains directories that predate the plugin —
+      // a checkout, a notes folder. Those are the user's own structure and must
+      // stay writable; only the shallow root surface is policed.
+      const preexisting = harness.guard({
+        name: 'write',
+        arguments: { file_path: join(root, 'my-project', 'notes.md'), content: 'x' },
+        agent,
+      });
+      check('write inside a pre-existing project directory is allowed', preexisting === undefined);
+    }
+
+    // ── Case 3: sibling-session directory is protected ─────────────────
+    {
+      const root = join(sandbox, 'case3');
+      await mkdir(root, { recursive: true });
+      const harness = makeContext(root);
+      const plugin = await import(pluginUrl);
+      plugin.apply(harness.ctx, { guardEnabled: true });
+
+      const one = makeSession('sess-one', { cwd: root });
+      const two = makeSession('sess-two', { cwd: root });
+      await harness.emit('session/created', one);
+      await harness.emit('session/created', two);
+      await new Promise((r) => setTimeout(r, 60));
+
+      const dirs = await listDirs(root);
+      check('two sessions get two directories', dirs.length === 2, dirs.join(','));
+
+      // Ask the store which directory belongs to which session: readdir order
+      // is not the creation order, and guessing would make this case flaky.
+      const { dirOf } = await import('../lib/session-store.js');
+      const ownOne = dirOf('sess-one');
+      const ownTwo = dirOf('sess-two');
+      check('both sessions have distinct mappings', Boolean(ownOne && ownTwo && ownOne !== ownTwo));
+
+      const intoSibling = harness.guard({
+        name: 'write',
+        arguments: { file_path: join(ownTwo, 'src', 'x.py'), content: 'x' },
+        agent: { id: 'sess-one', session: one },
+      });
+      check('writing into another session directory is denied', intoSibling !== undefined);
+    }
+
+    // ── Case 4: subagent shares the parent directory ───────────────────
+    {
+      const root = join(sandbox, 'case4');
+      await mkdir(root, { recursive: true });
+      const harness = makeContext(root);
+      const plugin = await import(pluginUrl);
+      plugin.apply(harness.ctx, { guardEnabled: true });
+
+      const parent = makeSession('sess-parent', { cwd: root });
+      await harness.emit('session/created', parent);
+      await new Promise((r) => setTimeout(r, 50));
+      const parentDir = (await listDirs(root))[0];
+
+      const child = makeSession('sess-child', { cwd: root, parentSession: 'sess-parent' });
+      await harness.emit('agent/created', { agent: { id: 'sess-child', session: child }, source: 'subagent' });
+      await new Promise((r) => setTimeout(r, 50));
+
+      const dirs = await listDirs(root);
+      check('subagent does not create a second directory', dirs.length === 1, dirs.join(','));
+      const childWrite = harness.guard({
+        name: 'write',
+        arguments: { file_path: join(root, parentDir, 'src', 'child.py'), content: 'x' },
+        agent: { id: 'sess-child', session: child },
+      });
+      check('subagent may write in the shared directory', childWrite === undefined);
+    }
+
+    // ── Case 5: guard disabled ────────────────────────────────────────
+    {
+      const root = join(sandbox, 'case5');
+      await mkdir(root, { recursive: true });
+      const harness = makeContext(root);
+      const plugin = await import(pluginUrl);
+      plugin.apply(harness.ctx, { guardEnabled: false });
+
+      const session = makeSession('sess-off', { cwd: root });
+      await harness.emit('session/created', session);
+      await new Promise((r) => setTimeout(r, 40));
+      const verdict = harness.guard({ name: 'write', arguments: { file_path: 'x.md' }, agent: { id: 'sess-off', session } });
+      check('guardEnabled:false installs no guard', verdict === undefined);
+      check('directory still created with guard off', (await listDirs(root)).length === 1);
+    }
+
+    // ── Case 6: sidecar round-trip ────────────────────────────────────
+    {
+      const root = join(sandbox, 'case6');
+      await mkdir(root, { recursive: true });
+      const first = makeContext(root);
+      const plugin = await import(pluginUrl);
+      plugin.apply(first.ctx, {});
+      const session = makeSession('sess-restore', { cwd: root });
+      await first.emit('session/created', session);
+      await new Promise((r) => setTimeout(r, 1800)); // let the debounced save flush
+
+      const sidecarRaw = await stat(join(root, '.dsh-better-workplace.json')).then(() => true).catch(() => false);
+      check('sidecar written', sidecarRaw);
+
+      // Second mount in the same process re-reads the sidecar synchronously.
+      const before = await listDirs(root);
+      const second = makeContext(root);
+      plugin.apply(second.ctx, {});
+      const again = makeSession('sess-restore', { cwd: root });
+      await second.emit('session/created', again);
+      await new Promise((r) => setTimeout(r, 60));
+      const after = await listDirs(root);
+      check('restored session reuses its directory', before.length === after.length, after.join(','));
+    }
+  } finally {
+    await rm(sandbox, { recursive: true, force: true }).catch(() => {});
+  }
+
+  console.log(results.join('\n'));
+  const failed = results.filter((line) => line.startsWith('FAIL')).length;
+  console.log(`\n${results.length - failed}/${results.length} passed`);
+  if (failed > 0) process.exitCode = 1;
+}
+
+await main();

@@ -1,3 +1,49 @@
+# dsh-better-workplace bundle patch
+#
+# This file is the `dsh.bundle.patch` layer of the published package. When the
+# plugin is installed through the official CLI —
+#
+#   dsh plugin --profile <name> add dsh-better-workplace
+#
+# — the command appends `dsh-better-workplace` to `dsh.profile.bundles`, and the
+# profile boot merges THIS patch: a single `insert` of the plugin's Loader row,
+# with its default config. No profile file edits needed.
+#
+# Manual alternative: add the row below to the profile's own cordis.patch.yml
+# instead of the bundle channel. Do not do both — two rows with the same name
+# mount the plugin twice, and the second mount throws on the duplicate section
+# name `better-workplace:session-workspace`.
+#
+# Config keys (all optional; defaults shown):
+#
+#   guardEnabled    true               reject file writes that land in the
+#                                      workplace root instead of the session dir
+#   namingStrategy  semantic           semantic -> slug from the first user
+#                                      message; timestamp -> YYYY-MM-DD-hash6
+#   categoryDirs    [docs, src, data, assets, tmp]
+#                                      subdirectories pre-created per session
+#   workplaceRoot   ''                 override the root; empty means "use the
+#                                      working-directory service default"
+#   allowRootFiles  []                 filenames still allowed at the root,
+#                                      e.g. [README.md]
+#   locale          zh                 prompt language: zh | en
+#   verbose         false              log directory renames
+#
+# `allowRootFiles` covers the case where a session legitimately owns a root-level
+# file (a repository README, a .gitignore). The sidecar
+# `.dsh-better-workplace.json` and every dotfile are always allowed.
 - insert:
     - id: better-workplace
       name: dsh-better-workplace
+      config:
+        guardEnabled: true
+        namingStrategy: semantic
+        categoryDirs:
+          - docs
+          - src
+          - data
+          - assets
+          - tmp
+        allowRootFiles: []
+        locale: zh
+        verbose: false

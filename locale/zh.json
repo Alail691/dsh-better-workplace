@@ -1,6 +1,7 @@
 {
   "$schema": "https://cordis.js.org/locale.schema.json",
-  "better-workplace.section.name": "会话工作区规则",
-  "better-workplace.guard.denial.withDir": "文件必须写入你的会话工作区：`{path}/`\n请将文件放入对应的子目录（{categories}）。",
-  "better-workplace.guard.denial.noDir": "没有激活的会话工作区。请先创建一个会话目录。"
+  "meta": {
+    "title": "Better Workplace",
+    "description": "为每个 DSH 会话创建专属子目录，并在其中预建 docs/src/data/assets/tmp 分类文件夹。以会话级提示注入告知模型自己的产出目录，并用工具守卫拒绝直接写入 workplace 根目录的文件。"
+  }
 }
