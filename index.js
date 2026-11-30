@@ -599,19 +599,19 @@ export function apply(ctx, rawConfig) {
   // survives. The client half needs `sessionId → folder`, which only this half
   // knows, so publish it over one read-only route.
   //
-  // `webServer` is probed rather than injected: a carrier without an HTTP
-  // surface must still get the guard and the prompt context, and a missing
-  // inject entry would take the whole plugin down with it.
+  // `webServer` cannot go into this plugin's `inject` array: a carrier without
+  // an HTTP surface must still get the guard and the prompt context, and a
+  // missing required service would take the whole plugin down with it. Nor can
+  // it be probed with `ctx.get()` at apply time — the webserver service
+  // materializes after plugin apply, so the probe returns undefined and the
+  // route is silently never registered. `ctx.inject()` is the correct shape: it
+  // starts a child fiber once the service exists and leaves the parent running
+  // either way.
 
-  /** @type {{ register?: Function } | undefined} */
-  let webServer;
-  try {
-    webServer = ctx.get('webServer');
-  } catch {
-    webServer = undefined;
-  }
-  if (webServer && typeof webServer.register === 'function') {
-    ctx.effect(() => webServer.register({
+  ctx.inject(['webServer'], (inner) => {
+    const webServer = inner.webServer;
+    if (!webServer || typeof webServer.register !== 'function') return;
+    inner.effect(() => webServer.register({
       kind: 'exact',
       path: SESSION_ROUTE,
       handler: (request, response) => {
@@ -626,13 +626,13 @@ export function apply(ctx, rawConfig) {
           });
           response.end(body);
         } catch (error) {
-          warn(ctx, `session map route failed: ${messageOf(error)}`);
+          warn(inner, `session map route failed: ${messageOf(error)}`);
           response.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
           response.end('{"sessions":{}}');
         }
       },
-    }));
-  }
+    }), 'better-workplace: session map route');
+  });
 
   // ── Teardown ──────────────────────────────────────────────────────
   //

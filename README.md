@@ -226,7 +226,7 @@ version, not a decision), so the prompt rules cover `echo x > file` instead.
 
 5. **Only the root surface is policed.** Writes are blocked when they land directly in the workplace root (`workplace/output.csv`) or inside another session's directory. Anything nested deeper in a pre-existing project folder passes through, so keeping a repo in the workspace keeps working. Writes outside the workplace root are never touched.
 
-6. **The hover stamp degrades without an HTTP host.** The absolute time comes from the folder name, delivered over `/better-workplace/api/sessions`. A host with no `webServer` service still gets the guard and the prompt context — the route is probed with `ctx.get('webServer')`, never declared in `inject` — but the card then falls back to the session's `updatedAt`, which is not the creation instant.
+6. **The hover stamp degrades without an HTTP host.** The absolute time comes from the folder name, delivered over `/better-workplace/api/sessions`. The route is registered from a `ctx.inject(['webServer'], …)` child fiber — not from this plugin's own `inject`, which would take the guard down on a carrier without HTTP, and not with a `ctx.get('webServer')` probe, which returns `undefined` at apply time because the service materializes later. A host with no `webServer` keeps the guard and the prompt context and registers no route; the card then falls back to the session's `updatedAt`, which is the last activity, not the creation instant.
 
 7. **The hover stamp matches on generated class substrings.** DSH emits CSS-module names with a hash prefix (`wnFoaW_hoverTime`), so the replacement line is scoped with `[class*="hoverTime"]` plus `:has([class*="hoverStatus"])` / `:has([class*="hoverArchived"])` to leave the Workspace card untouched. A future DSH release that renames those classes drops the stamp back to the native relative wording instead of breaking the sidebar.
 
@@ -263,7 +263,8 @@ Two details worth keeping in mind when extending this plugin:
 - DSH desktop ≥ 0.9 (verified on the `deepseek-v4.1-flash-1017` desktop build)
 - No `@deepseek-ai/*` runtime imports: the host half only uses the injected
   `tools` and `systemPrompt` services plus optional `ctx.get('workingDirectory')`
-  and `ctx.get('webServer')`; the browser half only touches `slots` and the
+  and a `ctx.inject(['webServer'], …)` child fiber for the map route; the
+  browser half only touches `slots` and the
   global `__ModuleLoader__` / `react` provided by the shell.
 - `engines.node >= 22` (ESM, `import.meta.dirname`)
 

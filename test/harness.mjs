@@ -32,8 +32,12 @@ function check(name, ok, detail = '') {
  * Build a fake Context exposing exactly the surface the plugin touches.
  *
  * @param {string} root workplace root the plugin should adopt
+ * @param {{ webServer?: boolean }} [options] `webServer: false` models a carrier
+ *   with no HTTP surface: the service never materializes, so `ctx.inject()`
+ *   must simply never call its callback.
  */
-function makeContext(root) {
+function makeContext(root, options = {}) {
+  const hasWebServer = options.webServer !== false;
   /** @type {Map<string, Function[]>} */
   const handlers = new Map();
   /** @type {Map<string, Function>} */
@@ -50,15 +54,28 @@ function makeContext(root) {
     /** Cordis service lookup, used for the optional dependencies. */
     get(name) {
       if (name === 'workingDirectory') return { defaultDirectory: root, get: () => root };
-      if (name === 'webServer') {
-        return {
+      // The real service is not on `ctx` at apply time: probing must fail so
+      // the plugin is forced to use `ctx.inject()`, exactly like DSH does.
+      return undefined;
+    },
+    /**
+     * Cordis `ctx.inject()`: start a child plugin once the dependencies exist.
+     * Here the child receives a scope that actually carries the service.
+     */
+    inject(inject, callback) {
+      const names = Array.isArray(inject) ? inject : Object.keys(inject ?? {});
+      if (!hasWebServer || !names.includes('webServer')) return () => {};
+      const inner = {
+        ...ctx,
+        webServer: {
           register(route) {
             routes.push(route);
             return () => {};
           },
-        };
-      }
-      return undefined;
+        },
+      };
+      callback(inner);
+      return () => {};
     },
     on(event, handler) {
       const list = handlers.get(event) ?? [];
@@ -444,11 +461,10 @@ async function main() {
 
       // A host without an HTTP surface must still mount: the route is probed,
       // never injected, so a missing webServer leaves the guard intact.
-      const noServer = makeContext(root);
-      const originalGet = noServer.ctx.get;
-      noServer.ctx.get = (name) => (name === 'webServer' ? undefined : originalGet(name));
+      const noServer = makeContext(root, { webServer: false });
       plugin.apply(noServer.ctx, { workplaceRoot: root, guardEnabled: true });
       check('mounts without a webServer', noServer.guard({ name: 'write', arguments: { file_path: join(root, 'stray.txt') } }) !== undefined);
+      check('registers no route without a webServer', noServer.routes.length === 0, String(noServer.routes.length));
     }
   } finally {
     await rm(sandbox, { recursive: true, force: true }).catch(() => {});
