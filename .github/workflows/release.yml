@@ -85,6 +85,8 @@ jobs:
   release:
     name: Publish the GitHub release
     needs: build
+    # A manual run has no tag to release: it exists to publish to npm only.
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -140,7 +142,14 @@ jobs:
   npm:
     name: Publish to npm
     needs: [build, release]
+    if: |
+      always() &&
+      needs.build.result == 'success' &&
+      (needs.release.result == 'success' || needs.release.result == 'skipped')
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v4
 
@@ -158,4 +167,9 @@ jobs:
             echo "No NPM_TOKEN secret is configured; skipping the npm publish."
             exit 0
           fi
-          npm publish --access public
+          VERSION="$(node -p "require('./package.json').version")"
+          if npm view "dsh-better-workplace@$VERSION" version >/dev/null 2>&1; then
+            echo "dsh-better-workplace@$VERSION is already on npm; nothing to publish."
+            exit 0
+          fi
+          npm publish --access public --provenance
