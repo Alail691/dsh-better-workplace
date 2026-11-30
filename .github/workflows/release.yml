@@ -107,17 +107,27 @@ jobs:
 
           ls -l assets || { announce "the artifact directory is unreadable"; exit 1; }
           VERSION="${TAG#v}"
-          [ -f assets/source.zip ] || { announce "source.zip is missing from the artifact"; exit 1; }
-          mv assets/source.zip "assets/dsh-better-workplace-${VERSION}.zip"
+
+          # Collect exactly the three deliverables; a downloaded artifact keeps
+          # whatever directory layout the uploader recorded, and `gh` refuses to
+          # upload a directory.
+          mkdir -p dist
+          TGZ="$(ls -1 assets/dsh-better-workplace-*.tgz 2>/dev/null | head -1)"
+          [ -n "$TGZ" ] || { announce "no tarball in the artifact"; exit 1; }
+          cp "$TGZ" dist/
+          cp assets/source.zip "dist/dsh-better-workplace-${VERSION}.zip" \
+            || { announce "source.zip is missing from the artifact"; exit 1; }
+          cp assets/SHA256SUMS dist/ || { announce "SHA256SUMS is missing"; exit 1; }
+          ls -l dist
 
           echo "gh version: $(gh --version | head -1)"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            if ! gh release upload "$TAG" assets/* --clobber >upload.log 2>&1; then
+            if ! gh release upload "$TAG" dist/* --clobber >upload.log 2>&1; then
               announce "upload failed: $(cat upload.log)"; exit 1
             fi
           else
-            if ! gh release create "$TAG" assets/* \
+            if ! gh release create "$TAG" dist/* \
                  --title "dsh-better-workplace ${VERSION}" \
                  --notes-file CHANGELOG.md >create.log 2>&1; then
               announce "create failed: $(cat create.log)"; exit 1
