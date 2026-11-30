@@ -380,6 +380,8 @@ Shell 重定向**不会**被拦截：这一版 DSH 在文件系统层没有否�
 
 本项目授权 DSH Plugin（https://dsh-plugin.org/）收录本仓库，并在该站展示插件信息。
 
+This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.
+
 - 插件包名：`dsh-better-workplace`，已发布到 npm（`npm view dsh-better-workplace version` 可查）
 - 一键安装：`dsh plugin --profile web add dsh-better-workplace`
 - 源码安装：`dsh plugin --profile web add github:Alail691/dsh-better-workplace`

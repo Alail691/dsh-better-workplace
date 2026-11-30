@@ -424,7 +424,7 @@ Two details worth keeping in mind when extending this plugin:
 
 ## Listing statement
 
-This project authorises [DSH Plugin](https://dsh-plugin.org/) to list this repository and display the plugin's information on that site.
+This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.
 
 本项目授权 DSH Plugin（https://dsh-plugin.org/）收录本仓库，并在该站展示插件信息。
 
