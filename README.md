@@ -3,6 +3,7 @@
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![node](https://img.shields.io/badge/node-%3E%3D22-brightgreen.svg)](package.json)
 [![release](https://img.shields.io/github/v/release/Alail691/dsh-better-workplace)](https://github.com/Alail691/dsh-better-workplace/releases)
+[![npm](https://img.shields.io/npm/v/dsh-better-workplace.svg)](https://www.npmjs.com/package/dsh-better-workplace)
 
 > 给 DeepSeek Harness（DSH）的每个对话一个独立工作目录。
 > 每个对话都有自己的分类文件夹，工作区根目录不再是杂物堆。
@@ -78,31 +79,40 @@ hover 卡片自带的那行是相对距离（「3 分钟前」），它由客户
 
 ## 安装
 
-这是一个标准 DSH 插件包（`package.json` 里声明了 `dsh.bundle.patch`），三种装法，任选其一。
+这是一个标准 DSH 插件包（`package.json` 里声明了 `dsh.bundle.patch`），并且已经发布到 npm。四种装法，任选其一。
 
 ### 一、在 DSH 界面里装（最省事）
 
 1. 打开侧栏的插件面板 →「添加插件」
-2. 粘贴 **GitHub 地址**，注意是仓库地址而不是包名：
+2. 输入包名：
 
    ```
-   github:Alail691/dsh-better-workplace
+   dsh-better-workplace
    ```
 
-   `https://github.com/Alail691/dsh-better-workplace` 也可以。
-3. 确认安装，DSH 会克隆仓库并把插件登记进当前 profile。
+3. 确认安装，DSH 会把包装进当前 profile 并启用。
 
-只输入 `dsh-better-workplace` 会提示「未找到插件」——那是 npm 包名，本项目目前只在 GitHub 上，没有发布到 npm。
+如果这台机器的 profile 装不了 npm 包（见下面「安装前先确认 profile 能装包」），就把输入框里的内容换成 GitHub 地址，效果一样：
+
+```
+github:Alail691/dsh-better-workplace
+```
 
 ### 二、用命令行装
 
 ```bash
-dsh plugin --profile web add github:Alail691/dsh-better-workplace
+dsh plugin --profile web add dsh-better-workplace
 ```
 
-`add` 之后的参数会原样交给 pnpm，所以仓库地址、`https://` 链接、本地目录、`.tgz` 文件都能用：
+`add` 之后的参数会原样交给 pnpm，所以下面几种写法都成立：
 
 ```bash
+# 指定版本
+dsh plugin --profile web add dsh-better-workplace@1.4.3
+
+# 直接从 GitHub 仓库装
+dsh plugin --profile web add github:Alail691/dsh-better-workplace
+
 # 从 Release 里的 tgz 安装（不需要 git，把 <版本> 换成 Release 页面上的实际文件名）
 dsh plugin --profile web add https://github.com/Alail691/dsh-better-workplace/releases/latest/download/dsh-better-workplace-<版本>.tgz
 
@@ -111,6 +121,7 @@ dsh plugin --profile web add /path/to/dsh-better-workplace
 ```
 
 ### 三、手工挂载（完全离线，改动最少）
+
 
 ```bash
 git clone https://github.com/Alail691/dsh-better-workplace.git

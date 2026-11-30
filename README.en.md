@@ -8,6 +8,7 @@
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![node](https://img.shields.io/badge/node-%3E%3D22-brightgreen.svg)](package.json)
 [![release](https://img.shields.io/github/v/release/Alail691/dsh-better-workplace)](https://github.com/Alail691/dsh-better-workplace/releases)
+[![npm](https://img.shields.io/npm/v/dsh-better-workplace.svg)](https://www.npmjs.com/package/dsh-better-workplace)
 
 ![Workspace layout: a cluttered root before, one timestamped folder per conversation after](assets/en/overview.png)
 
@@ -110,35 +111,44 @@ after once the first message lands.
 
 ## Installation
 
-This is a standard DSH plugin package (`package.json` declares `dsh.bundle.patch`). Pick whichever of the three routes you prefer.
+This is a standard DSH plugin bundle (its `package.json` declares `dsh.bundle.patch`), and it is published on npm. Pick whichever route suits you.
 
 ### 1. From the DSH panel (least work)
 
-1. Open the plugins panel in the sidebar, then **Add plugin**.
-2. Paste the **repository address** — a repository, not a bare package name:
+1. Open the plugin panel in the sidebar and pick **Add plugin**
+2. Enter the package name:
 
    ```
-   github:Alail691/dsh-better-workplace
+   dsh-better-workplace
    ```
 
-   `https://github.com/Alail691/dsh-better-workplace` works too.
-3. Confirm. DSH clones the repository and registers the plugin in the active profile.
+3. Confirm, and DSH installs the bundle into the current profile and enables it.
 
-Typing just `dsh-better-workplace` answers "plugin not found": that is an npm package name, and this project lives on GitHub only — it is not published to npm.
+If this profile cannot install npm packages (see "Make sure the profile can install anything at all" below), paste the GitHub address instead — the result is the same:
+
+```
+github:Alail691/dsh-better-workplace
+```
 
 ### 2. From the command line
 
 ```bash
-dsh plugin --profile web add github:Alail691/dsh-better-workplace
+dsh plugin --profile web add dsh-better-workplace
 ```
 
-Everything after `add` is handed to pnpm unchanged, so a repository address, an `https://` link, a local directory, or a `.tgz` all work:
+Everything after `add` is handed straight to pnpm, so these all work:
 
 ```bash
-# From the .tgz attached to a release (no git required; replace <version> with the file name on the release page)
+# pin a version
+dsh plugin --profile web add dsh-better-workplace@1.4.3
+
+# straight from the repository
+dsh plugin --profile web add github:Alail691/dsh-better-workplace
+
+# from the tarball attached to a release (no git needed; replace <version> with the real file name)
 dsh plugin --profile web add https://github.com/Alail691/dsh-better-workplace/releases/latest/download/dsh-better-workplace-<version>.tgz
 
-# From a local checkout
+# from a local checkout
 dsh plugin --profile web add /path/to/dsh-better-workplace
 ```
 

@@ -1,5 +1,11 @@
 # 更新记录
 
+## 1.4.3
+
+- 包已发布到 npm：`npm view dsh-better-workplace version` 可查到；`dsh plugin add dsh-better-workplace`、DSH 面板里的「添加插件」输入裸包名都能直接装，不再需要 `github:` 前缀。
+- 两条 README 的安装章节改为「npm 包名优先」，GitHub 地址与 Release 压缩包降为备选路径。
+- 新增 npm 版本徽章。
+
 ## 1.4.2
 
 - 新增发布流水线：推送 `v*` 标签后，GitHub Actions 会核对语法、打出 `dsh-better-workplace-<版本>.tgz` 与源码 `zip`、生成 `SHA256SUMS`，并创建 Release。配置 `NPM_TOKEN` 后同一条流水线还会发布到 npm。
