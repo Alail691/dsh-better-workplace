@@ -14,7 +14,6 @@ jobs:
     name: Build the archives
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.pack.outputs.version }}
       name: ${{ steps.pack.outputs.name }}
     steps:
       - uses: actions/checkout@v4
@@ -23,33 +22,60 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Report the toolchain
+        shell: bash
+        run: |
+          node -v
+          npm -v
+          git --version
+          pwd
+          ls -la
+
       - name: Syntax check every source file
         run: npm run check
 
-      - name: Build the npm artifact and the source archive
+      - name: Pack the npm artifact
         id: pack
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -x
+          npm pack
+          ls -l *.tgz
+          TGZ="$(ls -1 dsh-better-workplace-*.tgz | head -1)"
+          echo "name=${TGZ%.tgz}" >> "$GITHUB_OUTPUT"
+
+      - name: Archive the source tree
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -x
+          git archive --format=zip --prefix="dsh-better-workplace/" -o source.zip HEAD
+          ls -l source.zip
+
+      - name: Write the checksums
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -x
+          sha256sum *.tgz *.zip > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Everything must exist before the release
         shell: bash
         run: |
           set -euo pipefail
-          VERSION="$(node -p "require('./package.json').version")"
-          NAME="dsh-better-workplace-$VERSION"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "name=$NAME" >> "$GITHUB_OUTPUT"
-
-          npm pack --pack-destination .
-          mv "dsh-better-workplace-$VERSION.tgz" "$NAME.tgz"
-          git archive --format=zip --prefix="$NAME/" -o "$NAME.zip" HEAD
-          sha256sum "$NAME.tgz" "$NAME.zip" > SHA256SUMS
-
-          ls -l "$NAME.tgz" "$NAME.zip" SHA256SUMS
-          cat SHA256SUMS
+          ls -la
+          test -n "${{ steps.pack.outputs.name }}" || { echo "npm pack produced no tarball"; exit 1; }
+          test -f source.zip || { echo "the source archive is missing"; exit 1; }
+          test -f SHA256SUMS || { echo "the checksum file is missing"; exit 1; }
 
       - uses: actions/upload-artifact@v4
         with:
           name: release-assets
           path: |
             dsh-better-workplace-*.tgz
-            dsh-better-workplace-*.zip
+            source.zip
             SHA256SUMS
           if-no-files-found: error
 
@@ -74,12 +100,13 @@ jobs:
         run: |
           set -euo pipefail
           ls -l assets
-          gh release view "$TAG" >/dev/null 2>&1 && EXISTS=1 || EXISTS=0
-          if [ "$EXISTS" = 1 ]; then
+          VERSION="${TAG#v}"
+          mv assets/source.zip "assets/dsh-better-workplace-${VERSION}.zip"
+          if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" assets/* --clobber
           else
             gh release create "$TAG" assets/* \
-              --title "$NAME" \
+              --title "dsh-better-workplace ${VERSION}" \
               --notes-file CHANGELOG.md
           fi
 
