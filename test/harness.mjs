@@ -778,9 +778,20 @@ async function main() {
       check('a row outside the workplace is dropped', strayAnswer.body?.sessions?.['sess-stray'] === undefined);
       check('a directory the plugin did not create is never removed', strayAlive === true, String(strayAlive));
 
-      // 9e: the sidecar is owner-only where the platform has modes.
+      // 9e: the sidecar is owner-only where the platform has modes. Checked on a
+// file the plugin itself wrote — a fixture written by the test carries the
+// default mode and would prove nothing.
       if (process.platform !== 'win32') {
-        const mode = (await stat(join(strayRoot, '.dsh-better-workplace.json'))).mode & 0o777;
+        const modeRoot = join(sandbox, 'case9e');
+        await mkdir(modeRoot, { recursive: true });
+        const modeMount = makeContext(modeRoot);
+        plugin.apply(modeMount.ctx, { workplaceRoot: modeRoot });
+        const modeAt = new Date(2026, 2, 4, 11, 0, 0).getTime();
+        const modeSession = makeSession('sess-mode', { cwd: modeRoot, createdAt: modeAt });
+        await modeMount.emit('session/created', modeSession);
+        await modeMount.emit('session/event', modeSession, userMessageEvent(modeSession, 'hello there', modeAt));
+        await new Promise((r) => setTimeout(r, 200));
+        const mode = (await stat(join(modeRoot, '.dsh-better-workplace.json'))).mode & 0o777;
         check('the sidecar is owner-only', mode === 0o600, mode.toString(8));
       }
     }
