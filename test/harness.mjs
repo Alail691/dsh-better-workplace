@@ -151,7 +151,8 @@ function makeContext(root, options = {}) {
             }
           },
         };
-        route.handler({ method: 'GET', url: path, headers: {} }, response);
+        Promise.resolve(route.handler({ method: 'GET', url: path, headers: {} }, response))
+          .catch(reject);
       });
     },
   };
@@ -476,6 +477,37 @@ async function main() {
         !/^\d{14}$/.test(semanticRow?.dir?.split(/[\\/]/).pop() ?? ''),
         semanticRow?.dir?.split(/[\\/]/).pop(),
       );
+
+      // ── Case 8c: a row written by an older version recovers its instant ──
+      // Restored sessions never visit the events that would backfill `at`, so
+      // the route reads DSH's own projection cache for the sessions it does not
+      // know the instant of.
+      const legacyRoot = join(sandbox, 'case8c');
+      const legacyDir = join(legacyRoot, '2026-11-30-abc123');
+      await mkdir(legacyDir, { recursive: true });
+      const legacyAt = new Date(2026, 10, 30, 14, 44, 6).getTime();
+      const fakeHome = join(sandbox, 'dshhome');
+      const cacheDir = join(fakeHome, 'storages', 'session_projcache', 'sessions');
+      await mkdir(cacheDir, { recursive: true });
+      await writeFile(
+        join(cacheDir, 'sess-legacy.json'),
+        JSON.stringify({ version: 1, record: { identity: { formatVersion: 1, createdAt: legacyAt, cwd: legacyRoot, isSeeded: false, inheritedEventCount: 0 }, rows: {} } }),
+        'utf-8',
+      );
+      await writeFile(
+        join(legacyRoot, '.dsh-better-workplace.json'),
+        JSON.stringify({ 'sess-legacy': { dir: legacyDir, auto: false } }),
+        'utf-8',
+      );
+      const previousHome = process.env.DSH_HOME;
+      process.env.DSH_HOME = fakeHome;
+      const legacyMount = makeContext(legacyRoot);
+      plugin.apply(legacyMount.ctx, { workplaceRoot: legacyRoot });
+      const legacyAnswer = await legacyMount.fetchRoute('/better-workplace/api/sessions');
+      if (previousHome === undefined) delete process.env.DSH_HOME;
+      else process.env.DSH_HOME = previousHome;
+      const legacyRow = legacyAnswer.body?.sessions?.['sess-legacy'];
+      check('a legacy row recovers its instant from the DSH cache', legacyRow?.at === legacyAt, String(legacyRow?.at));
 
       // A host without an HTTP surface must still mount: the route is probed,
       // never injected, so a missing webServer leaves the guard intact.

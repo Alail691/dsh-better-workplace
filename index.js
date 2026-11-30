@@ -51,8 +51,9 @@
  *   `YYYY-MM-DD-hash6` fallback and is renamed once that message arrives.
  */
 
+import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { mkdir, rename, stat } from 'node:fs/promises';
+import { mkdir, readFile, rename, stat } from 'node:fs/promises';
 import { generateDirName, slugify } from './lib/dir-namer.js';
 import {
   extractWritePath,
@@ -79,6 +80,33 @@ export const inject = ['tools', 'systemPrompt'];
 
 /** Sidecar filename placed in the workplace root. */
 const SIDECAR = '.dsh-better-workplace.json';
+
+/**
+ * Creation instant of one session, read from DSH's own projection cache.
+ *
+ * `SessionHeader.createdAt` is authoritative, but a sidecar row written by an
+ * older version carries no `at`, and a restored session may never reach the
+ * event that would backfill it. DSH already persists the same instant as
+ * `record.identity.createdAt` under
+ * `<DSH_HOME>/storages/session_projcache/sessions/<id>.json`, so an unknown row
+ * costs exactly one small file read on a route the browser polls every few
+ * seconds.
+ *
+ * @param {string} sessionId
+ * @returns {Promise<number | undefined>}
+ */
+async function persistedCreatedAt(sessionId) {
+  const home = process.env.DSH_HOME || join(homedir(), '.dsh');
+  const file = join(home, 'storages', 'session_projcache', 'sessions', `${sessionId}.json`);
+  try {
+    const data = JSON.parse(await readFile(file, 'utf-8'));
+    const value = Number(data?.record?.identity?.createdAt);
+    if (Number.isFinite(value) && value > 0) return value;
+  } catch {
+    // A missing or half-written cache is normal; the card falls back instead.
+  }
+  return undefined;
+}
 
 /** Read-only route the browser half reads the session→folder map from. */
 const SESSION_ROUTE = '/better-workplace/api/sessions';
@@ -490,6 +518,18 @@ export function apply(ctx, rawConfig) {
     text: (context) => {
       const agent = context?.agent ?? context?.scope;
       const sessionId = agent?.id === undefined ? '' : String(agent.id);
+      // Restored sessions may reach neither `session/created` nor
+      // `agent/created`, so a sidecar row from an older version keeps `at`
+      // undefined forever and the hover card falls back to `updatedAt`. This
+      // provider runs on every assembly and is the one place guaranteed to hold
+      // the live header, so the instant is backfilled here too.
+      const live = agent?.session;
+      const created = Number(live?.header?.createdAt);
+      if (sessionId.length > 0 && Number.isFinite(created) && created > 0
+        && store.stamp(sessionId, created)) {
+        scheduleSave(rootFor(live));
+      }
+
       const dir = sessionId.length > 0 ? store.dirOf(sessionId) : undefined;
 
       const categoryLines = categories
@@ -621,12 +661,14 @@ export function apply(ctx, rawConfig) {
     inner.effect(() => webServer.register({
       kind: 'exact',
       path: SESSION_ROUTE,
-      handler: (request, response) => {
+      handler: async (request, response) => {
         try {
-          /** @type {Record<string, string>} */
+          /** @type {Record<string, { dir: string, at: number | null }>} */
           const sessions = {};
           for (const [id, entry] of store.allEntries()) {
-            sessions[id] = { dir: entry.dir, at: entry.at ?? null };
+            const at = entry.at ?? await persistedCreatedAt(id);
+            if (at !== undefined && at !== null && entry.at !== at) store.stamp(id, at);
+            sessions[id] = { dir: entry.dir, at: at ?? null };
           }
           const body = JSON.stringify({ sessions });
           response.writeHead(200, {

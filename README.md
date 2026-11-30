@@ -62,11 +62,16 @@ literals inside `ops_bash` / `pwsh` strings are out of reach at this layer, and
 this DSH build exposes no veto hook on the filesystem itself.
 
 The hover card's own stamp is a relative distance ("3 分钟前") built from the
-client's session summary, which carries no creation time. The folder name is the
-only place the absolute instant survives, so the host half publishes
-`sessionId → folder` on one read-only route (`/better-workplace/api/sessions`)
-and the browser half renders it. The card's relative line is hidden for session
-cards only — the Workspace card has no session folder and keeps its wording.
+client's session summary, which carries no creation time. The absolute instant
+therefore travels from the host: `/better-workplace/api/sessions` publishes
+`sessionId → { dir, at }`, where `at` is the session's `header.createdAt`, and
+the browser half renders `at` as `YYYY-MM-DD HH:mm:ss`. The folder name alone is
+not enough — a `semantic` directory carries no digits at all — so the instant is
+published alongside it instead of being re-parsed from it. Three sources feed
+`at`, in order: the sidecar row, `header.createdAt` read at assembly, and DSH's
+own `session_projcache` for a row that predates the field. The card's relative
+line is hidden for session cards only — the Workspace card has no session folder
+and keeps its wording.
 
 ## Installation
 
@@ -226,7 +231,7 @@ version, not a decision), so the prompt rules cover `echo x > file` instead.
 
 5. **Only the root surface is policed.** Writes are blocked when they land directly in the workplace root (`workplace/output.csv`) or inside another session's directory. Anything nested deeper in a pre-existing project folder passes through, so keeping a repo in the workspace keeps working. Writes outside the workplace root are never touched.
 
-6. **The hover stamp degrades without an HTTP host.** The absolute time comes from the folder name, delivered over `/better-workplace/api/sessions`. The route is registered from a `ctx.inject(['webServer'], …)` child fiber — not from this plugin's own `inject`, which would take the guard down on a carrier without HTTP, and not with a `ctx.get('webServer')` probe, which returns `undefined` at apply time because the service materializes later. A host with no `webServer` keeps the guard and the prompt context and registers no route; the card then falls back to the session's `updatedAt`, which is the last activity, not the creation instant.
+6. **The hover stamp degrades without an HTTP host.** The absolute time comes from the host over `/better-workplace/api/sessions` as `{ dir, at }`. The route is registered from a `ctx.inject(['webServer'], …)` child fiber — not from this plugin's own `inject`, which would take the guard down on a carrier without HTTP, and not with a `ctx.get('webServer')` probe, which returns `undefined` at apply time because the service materializes later. A host with no `webServer` keeps the guard and the prompt context and registers no route; the card then falls back to the session's `updatedAt`, which is the last activity, not the creation instant.
 
 7. **The hover stamp matches on generated class substrings.** DSH emits CSS-module names with a hash prefix (`wnFoaW_hoverTime`), so the replacement line is scoped with `[class*="hoverTime"]` plus `:has([class*="hoverStatus"])` / `:has([class*="hoverArchived"])` to leave the Workspace card untouched. A future DSH release that renames those classes drops the stamp back to the native relative wording instead of breaking the sidebar.
 
