@@ -12,6 +12,8 @@
 
 ![Workspace layout: a cluttered root before, one timestamped folder per conversation after](assets/en/overview.png)
 
+> **This is soft isolation, not a sandbox.** The plugin persuades the model at the prompt and the tool-argument level, which stops accidents; redirections inside `ops_bash` / `pwsh`, `git`, and any command that never passes through a write tool go straight past it. The real boundary is the DSH file policy (for example `workspace-write`). See [SECURITY.md](SECURITY.md).
+
 ## Problem
 
 DSH agents dump every generated file into the workplace root directory, creating a flat, unmanageable mess:
@@ -310,8 +312,8 @@ dsh-better-workplace/
 │   ├── session-store.js  # Persistent SessionId → dirPath mapping (sidecar)
 │   └── client.js         # Browser half: session hover card stamp (web bundle)
 ├── test/
-│   ├── harness.mjs       # 64 assertions, no DSH needed: node test/harness.mjs
-│   └── client.mjs        # 41 assertions on the bundle, no browser: node test/client.mjs
+│   ├── harness.mjs       # 77 assertions, no DSH needed: node test/harness.mjs
+│   └── client.mjs        # 46 assertions on the bundle, no browser: node test/client.mjs
 ├── locale/
 │   ├── en.json           # Plugin metadata (title, description)
 │   └── zh.json           # Chinese metadata
@@ -408,6 +410,9 @@ version, not a decision), so the prompt rules cover `echo x > file` instead.
 - **Only the plugin's own empty scaffolding is ever deleted.** Removal requires the folder's parent to be a workplace root this process mounted *and* its contents to be nothing but the empty category folders the plugin created. A folder you added, or an empty folder of your own, keeps the directory alive.
 - **Suspicious rows in the map file are dropped.** A row naming a directory outside the workplace is neither deleted nor broadcast — it is simply removed from the map.
 - **The read-only route discloses no disk layout.** It answers with the folder name and the instant, never the absolute path, under `cache-control: no-store`.
+- **The read-only route wants a token.** DSH's `webServer` offers no authentication, so the plugin issues its own: the token rides `webserver/index-inject` into the authenticated page and must come back as `x-bwp-token` (constant-time compare). `Host` must be loopback plus the live port — that is what stops DNS rebinding — a request carrying `Origin` must be same-origin, and anything other than `GET`/`HEAD` gets 405. A tokenless response carries a status code and no session data.
+- **The map file is off limits to tools.** It is the plugin's control plane, so `write`/`edit` cannot touch it; a single write would otherwise point a session at any directory on the disk. Rows are validated too: the session id must be a single safe segment, the folder name must have the plugin's shape, and the parent must already be mounted.
+- **Deletion never recurses.** It is a per-category `rmdir` plus a final empty-directory `rmdir`, so anything that appears between the check and the call can only make it fail.
 - **Zero runtime dependencies**, no `postinstall`; npm releases carry provenance, CI actions are pinned by commit SHA, and the full test suite runs before anything is packed.
 
 The complete threat model, the private reporting channel and how to switch the plugin off are in [SECURITY.md](SECURITY.md).

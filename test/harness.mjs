@@ -18,6 +18,9 @@ const pluginUrl = pathToFileURL(join(import.meta.dirname, '..', 'index.js')).hre
 /** @type {string[]} */
 const results = [];
 
+/** Listening port the fake web server reports. */
+const TEST_PORT = 53995;
+
 /**
  * @param {string} name
  * @param {boolean} ok
@@ -49,7 +52,21 @@ function makeContext(root, options = {}) {
   /** @type {Array<{ kind: string, path: string, handler: Function }>} */
   const routes = [];
 
+  /**
+   * The token currently offered to the page, read the host's way.
+   *
+   * @returns {string}
+   */
+  function indexToken() {
+    const table = [];
+    for (const handler of handlers.get('webserver/index-inject') ?? []) handler(table, undefined);
+    const row = table.find((entry) => entry.kind === 'global' && entry.name === '__BWP__');
+    return typeof row?.value?.token === 'string' ? row.value.token : '';
+  }
+
   const ctx = {
+    /** Used by `fetchRoute` to model the legitimate caller. */
+    __token: indexToken,
     logger: { warn() {}, info() {} },
     /** Cordis service lookup, used for the optional dependencies. */
     get(name) {
@@ -68,6 +85,8 @@ function makeContext(root, options = {}) {
       const inner = {
         ...ctx,
         webServer: {
+          // The listening port the route compares `Host` against.
+          port: TEST_PORT,
           register(route) {
             routes.push(route);
             return () => {};
@@ -132,29 +151,51 @@ function makeContext(root, options = {}) {
     /** Registered HTTP routes, for the browser half's map. */
     routes,
     /**
+     * The token the plugin hands to the authenticated page.
+     *
+     * Collected exactly the way the host does it: emit `webserver/index-inject`
+     * with a table and read back the global row.
+     *
+     * @returns {string}
+     */
+    indexToken() {
+      return indexToken();
+    },
+    /**
      * Call one registered route and collect its JSON body.
      *
+     * Defaults model the legitimate caller: GET from the page DSH served, with
+     * the injected token. Tests override `headers` or `method` to model an
+     * attacker.
+     *
      * @param {string} path
+     * @param {{ method?: string, headers?: Record<string, string> }} [options]
      * @returns {Promise<any>}
      */
-    async fetchRoute(path) {
+    async fetchRoute(path, options = {}) {
       const route = routes.find((entry) => entry.path === path);
       if (!route) throw new Error(`no route ${path}`);
+      const method = options.method ?? 'GET';
+      const headers = options.headers ?? { host: `127.0.0.1:${TEST_PORT}`, 'x-bwp-token': ctx.__token() };
       return new Promise((resolve, reject) => {
         let status = 0;
+        const sent = [];
         const chunks = [];
         const response = {
           writeHead(code) { status = code; return this; },
           end(chunk) {
             if (chunk) chunks.push(String(chunk));
             try {
-              resolve({ status, body: JSON.parse(chunks.join('') || '{}') });
+              const text = chunks.join('') || '{}';
+              let body;
+              try { body = JSON.parse(text); } catch { body = text; }
+              resolve({ status, body, headers: sent });
             } catch (error) {
               reject(error);
             }
           },
         };
-        Promise.resolve(route.handler({ method: 'GET', url: path, headers: {} }, response))
+        Promise.resolve(route.handler({ method, url: path, headers }, response))
           .catch(reject);
       });
     },
@@ -458,8 +499,10 @@ async function main() {
       const outsideRoot = harness.guard({ name: 'write', arguments: { file_path: 'C:/Temp/other.txt', content: 'x' }, agent });
       check('write outside the workplace is allowed', outsideRoot === undefined);
 
+      // The sidecar is this plugin's own control plane: a tool that could rewrite
+      // it could point a session at any directory on the disk.
       const sidecar = harness.guard({ name: 'write', arguments: { file_path: '.dsh-better-workplace.json', content: '{}' }, agent });
-      check('plugin sidecar is allowed', sidecar === undefined);
+      check('the sidecar cannot be rewritten through the tools', sidecar !== undefined);
 
       const readOnly = harness.guard({ name: 'read', arguments: { file_path: 'notes.md' }, agent });
       check('read of root is allowed', readOnly === undefined);
@@ -795,6 +838,101 @@ async function main() {
         check('the sidecar is owner-only', mode === 0o600, mode.toString(8));
       }
     }
+    // ── Case 10: the map route is authenticated ────────────────────────
+    {
+      const root = join(sandbox, 'case10');
+      await mkdir(root, { recursive: true });
+      const harness = makeContext(root);
+      const plugin = await import(pluginUrl);
+      plugin.apply(harness.ctx, { guardEnabled: true });
+
+      const live = makeSession('sess-ten', { cwd: root, createdAt: Date.now() });
+      await harness.emit('session/created', live);
+      await harness.emit('session/event', live, userMessageEvent(live, 'map me', Date.now()));
+      await new Promise((r) => setTimeout(r, 200));
+      const agent = { id: 'sess-ten', session: live };
+
+      const token = harness.indexToken();
+      check('the authenticated page is handed an access token', token.length >= 20, token.slice(0, 8));
+
+      const ok = await harness.fetchRoute('/better-workplace/api/sessions');
+      check(
+        'a page holding the token reads the map',
+        ok.status === 200 && ok.body?.sessions?.['sess-ten'] !== undefined,
+        String(ok.status),
+      );
+
+      const anonymous = await harness.fetchRoute('/better-workplace/api/sessions', {
+        headers: { host: `127.0.0.1:${TEST_PORT}` },
+      });
+      check('a request without the token is refused', anonymous.status === 401, String(anonymous.status));
+      check(
+        'the refused body carries no session data',
+        !JSON.stringify(anonymous.body).includes('sess-ten'),
+      );
+
+      const wrongToken = await harness.fetchRoute('/better-workplace/api/sessions', {
+        headers: { host: `127.0.0.1:${TEST_PORT}`, 'x-bwp-token': 'not-the-token-value' },
+      });
+      check('a wrong token is refused', wrongToken.status === 401, String(wrongToken.status));
+
+      const rebound = await harness.fetchRoute('/better-workplace/api/sessions', {
+        headers: { host: 'attacker.example', 'x-bwp-token': token },
+      });
+      check('a foreign Host header is refused', rebound.status === 403, String(rebound.status));
+
+      const crossOrigin = await harness.fetchRoute('/better-workplace/api/sessions', {
+        headers: { host: `127.0.0.1:${TEST_PORT}`, origin: 'https://attacker.example', 'x-bwp-token': token },
+      });
+      check('a foreign Origin is refused', crossOrigin.status === 403, String(crossOrigin.status));
+
+      const posting = await harness.fetchRoute('/better-workplace/api/sessions', {
+        method: 'POST',
+        headers: { host: `127.0.0.1:${TEST_PORT}`, 'x-bwp-token': token },
+      });
+      check('a write method is refused', posting.status === 405, String(posting.status));
+
+      const traversalWrite = harness.guard({
+        name: 'write',
+        arguments: { file_path: '20260101000000/../../escape.txt', content: 'x' },
+        agent,
+      });
+      check('a write path containing .. is refused', traversalWrite !== undefined);
+
+      const dotfile = harness.guard({
+        name: 'write',
+        arguments: { file_path: '.env', content: 'x' },
+        agent,
+      });
+      check('a dotfile at the root is not a standing exemption', dotfile !== undefined);
+
+      // F-04/F-05: sidecar rows are input, so a key that walks out of its own
+      // directory must never become a route entry.
+      const dropRoot = join(sandbox, 'case10b');
+      const dropDir = join(dropRoot, '20260101000000');
+      await mkdir(dropDir, { recursive: true });
+      await writeFile(
+        join(dropRoot, '.dsh-better-workplace.json'),
+        JSON.stringify({
+          '../../storages/secret': { dir: dropDir, auto: false },
+          '..': { dir: dropDir, auto: false },
+          'sess-ok-row': { dir: dropDir, auto: false },
+        }),
+        'utf-8',
+      );
+      const dropMount = makeContext(dropRoot);
+      plugin.apply(dropMount.ctx, { workplaceRoot: dropRoot });
+      const dropped = await dropMount.fetchRoute('/better-workplace/api/sessions');
+      check(
+        'a row keyed by a traversal is dropped',
+        dropped.body?.sessions?.['../../storages/secret'] === undefined,
+      );
+      check('a row keyed by ".." is dropped', dropped.body?.sessions?.['..'] === undefined);
+      check(
+        'a well-formed row survives beside them',
+        dropped.body?.sessions?.['sess-ok-row'] !== undefined,
+      );
+    }
   } finally {
     await rm(sandbox, { recursive: true, force: true }).catch(() => {});
   }
@@ -806,3 +944,4 @@ async function main() {
 }
 
 await main();
+

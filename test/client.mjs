@@ -47,6 +47,9 @@ let registration;
 /** @type {any[]} */
 const styleNodes = [];
 
+/** Every request the bundle made, so the token header can be checked. */
+const fetchCalls = [];
+
 const sandbox = {
   window: {
     __ModuleLoader__: {
@@ -60,7 +63,10 @@ const sandbox = {
     head: { appendChild: (node) => { styleNodes.push(node); } },
   },
   URL,
-  fetch: () => Promise.reject(new Error('offline')),
+  fetch: (url, init) => {
+    fetchCalls.push({ url: String(url), init: init ?? {} });
+    return Promise.resolve({ ok: true, json: () => Promise.resolve({ sessions: { 'sess-tok': { name: '20260101000000', at: 1767225600000 } } }) });
+  },
   Promise,
   Date,
   Math,
@@ -229,6 +235,24 @@ check('a blank conversation carries the current date', typeof blankStamp === 'st
 check('a real conversation still uses its updatedAt', chatStamp === formatStamp(1764540300000), String(chatStamp));
 check('an unknown session yields nothing', summaryStamp('sess-nope') === null);
 
+// ── The map route is authenticated ────────────────────────────────
+
+{
+  const loadMap = exported._internals.loadMap;
+  check('the map loader is inspectable', typeof loadMap === 'function');
+
+  // No injected token: the page predates the plugin, so it must not even
+  // ask — an unauthenticated request would only earn a 401.
+  await loadMap();
+  check('a page without a token asks the host for nothing', fetchCalls.length === 0, String(fetchCalls.length));
+
+  sandbox.__BWP__ = { token: 'token-from-the-host' };
+  const map = await loadMap();
+  check('a page holding a token reads the map', Boolean(map['sess-tok']), JSON.stringify(map));
+  check('the map is fetched from the plugin route', fetchCalls.length === 1 && String(fetchCalls[0].url).endsWith('/better-workplace/api/sessions'), String(fetchCalls[0]?.url));
+  check('the token travels in a header', fetchCalls[0]?.init?.headers?.['x-bwp-token'] === 'token-from-the-host', JSON.stringify(fetchCalls[0]?.init?.headers));
+  check('the row carries a folder name, not a path', map['sess-tok'].name === '20260101000000', JSON.stringify(map['sess-tok']));
+}
 // ── Result ─────────────────────────────────────────────────────────
 
 if (failures > 0) {

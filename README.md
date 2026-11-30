@@ -12,6 +12,8 @@
 
 ![工作区结构对比：之前根目录堆满文件，之后每个对话一个时间戳目录](assets/zh/overview.png)
 
+> **这是软隔离，不是沙箱。** 插件在提示层和工具参数层劝住模型，用来防手滑；`ops_bash` / `pwsh` 里的重定向、`git`、任何不经过写入工具的命令都能绕过它。真正的隔离边界是 DSH 自己的文件策略（例如 `workspace-write`）。详见 [SECURITY.md](SECURITY.md)。
+
 ## 问题
 
 DSH 的 agent 会把生成的文件全部丢在工作区根目录，越用越乱：
@@ -73,7 +75,7 @@ workplace/                          # 之后
 
 守卫把相对路径解析到**工作区根**（会话的 `cwd`），而不是 DSH 进程的 cwd，比较前会归一化 Windows 盘符大小写与分隔符。Shell 命令不会被解析：`ops_bash` / `pwsh` 字符串里的路径字面量在这个层面够不到，这一版 DSH 在文件系统层也没有提供否决钩子。
 
-hover 卡片自带的那行是相对距离（「3 分钟前」），它由客户端会话摘要算出，而摘要里没有创建时间。所以绝对时刻必须从宿主侧送过来：`/better-workplace/api/sessions` 发布 `sessionId → { dir, at }`，`at` 就是会话的 `header.createdAt`，浏览器侧把 `at` 渲染成 `YYYY-MM-DD HH:mm:ss`。光靠目录名不够——`semantic` 策略的目录名一个数字都没有——所以时刻是**随目录一起发布**的，而不是从名字里反解。`at` 有三个来源，按顺序：sidecar 行、装配时读到的 `header.createdAt`、以及早于该字段的行从 DSH 自己的 `session_projcache` 里捞。卡片那行相对时间只对会话卡片隐藏——Workspace 卡片没有会话文件夹，保持原样。
+hover 卡片自带的那行是相对距离（「3 分钟前」），它由客户端会话摘要算出，而摘要里没有创建时间。所以绝对时刻必须从宿主侧送过来：`/better-workplace/api/sessions` 发布 `sessionId → { name, at }`（文件夹名，不是绝对路径；请求必须带 DSH 注入到页面的令牌），`at` 就是会话的 `header.createdAt`，浏览器侧把 `at` 渲染成 `YYYY-MM-DD HH:mm:ss`。光靠目录名不够——`semantic` 策略的目录名一个数字都没有——所以时刻是**随目录一起发布**的，而不是从名字里反解。`at` 有三个来源，按顺序：sidecar 行、装配时读到的 `header.createdAt`、以及早于该字段的行从 DSH 自己的 `session_projcache` 里捞。卡片那行相对时间只对会话卡片隐藏——Workspace 卡片没有会话文件夹，保持原样。
 
 还没写过字的对话没有文件夹，而 DSH 报的 `updatedAt` 是 `Math.max(header.createdAt, lastPromptAt ?? 0)`——对空白会话来说就是**第一次开窗**的时刻，因为在你发出提示之前 DSH 会一直把同一个空白会话递回来。照它显示，今天开的对话会被标成很久以前；所以空白会话直接盖上「读取这一刻」的时间，而那也正是第一条消息落地后文件夹会被命名的时刻。
 
@@ -274,8 +276,8 @@ dsh-better-workplace/
 │   ├── session-store.js  # 会话 ID → 目录 的持久映射（sidecar）
 │   └── client.js         # 浏览器侧：会话 hover 卡片时间（web bundle）
 ├── test/
-│   ├── harness.mjs       # 64 条断言，不需要 DSH：node test/harness.mjs
-│   └── client.mjs        # 41 条断言，不需要浏览器：node test/client.mjs
+│   ├── harness.mjs       # 77 条断言，不需要 DSH：node test/harness.mjs
+│   └── client.mjs        # 46 条断言，不需要浏览器：node test/client.mjs
 ├── locale/
 │   ├── en.json           # 插件元数据（标题、描述）
 │   └── zh.json           # 中文元数据
@@ -364,7 +366,9 @@ Shell 重定向**不会**被拦截：这一版 DSH 在文件系统层没有否�
 ## 安全
 
 - **不是沙箱。** 工具守卫只拦写入类工具的参数，拦不住 `ops_bash` / `pwsh` 里的重定向与脚本。真正的隔离边界是 DSH 自己的文件策略，请依赖它。
-- **只删自己建的空壳。** 删除需要同时满足：父目录是本进程挂载过的工作区根，且内容只有插件建的空分类子目录。你手工加的文件夹、空文件夹都会让它放弃删除。
+- **只删自己建的空壳。** 删除需要同时满足：父目录是本进程挂载过的工作区根，且内容只有插件建的空分类子目录。你手工加的文件夹、空文件夹都会让它放弃删除。删除本身走逐个子目录的 `rmdir`，不是递归删除 —— 即使检查与删除之间有人往里放了东西，也只是删除失败。
+- **只读路由要令牌。** DSH 的 `webServer` 不提供鉴权，所以插件自己发：令牌随 `webserver/index-inject` 注入到已登录页面，请求要带 `x-bwp-token`（常量时间比较）；`Host` 必须是回环地址加当前端口（挡住 DNS rebinding），带 `Origin` 时必须同源，非 `GET`/`HEAD` 一律 405。没有令牌的响应只有状态码，没有任何会话数据。
+- **映射文件不归工具管。** 它是插件的控制面，`write`/`edit` 都不能改它（否则一次写入就能把某个会话指到任意目录）。行本身也要过校验：会话 id 必须是单个安全段、目录名必须是插件的命名形状、父目录必须已挂载。
 - **映射文件里的异常行被丢弃。** 指向工作区之外的目录不会被删、也不会被广播，只是从映射里移除。
 - **只读路由不泄露磁盘布局。** 返回目录名与时刻，不含绝对路径，`cache-control: no-store`。
 - **零运行时依赖**，没有 `postinstall`；npm 发布带 provenance，CI 动作按 commit SHA 固定，发布前跑完整测试。

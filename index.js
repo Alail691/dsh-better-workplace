@@ -51,9 +51,10 @@
  *   `YYYY-MM-DD-hash6` fallback and is renamed once that message arrives.
  */
 
+import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, join, basename, resolve } from 'node:path';
-import { mkdir, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rmdir, stat } from 'node:fs/promises';
 import { generateDirName, slugify } from './lib/dir-namer.js';
 import {
   extractWritePath,
@@ -61,6 +62,8 @@ import {
   normalizePath,
   isInside,
   isInsideAnyOf,
+  hasParentTraversal,
+  canonicalPath,
   relativeDisplay,
 } from './lib/path-utils.js';
 import * as store from './lib/session-store.js';
@@ -82,6 +85,25 @@ export const inject = ['tools', 'systemPrompt'];
 const SIDECAR = '.dsh-better-workplace.json';
 
 /**
+ * Shape of a DSH session id.
+ *
+ * A session id reaches the filesystem in two places — the projection-cache file
+ * name and (through sidecar keys) the trust decision about which directory a
+ * row may name. DSH mints them as `session-<uuid>`, so anything else is either a
+ * bug or an attempt to walk out of the directory with `..`; both are refused
+ * rather than sanitized.
+ */
+const SESSION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{6,80}$/;
+
+/**
+ * Shape of a folder name this plugin creates: one safe path segment.
+ *
+ * `dirname` of a trusted row must match this, so a hand-edited sidecar cannot
+ * smuggle a separator, a drive letter or an `..` through a row.
+ */
+const FOLDER_NAME_RE = /^[A-Za-z0-9\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff._-]{0,60}$/;
+
+/**
  * Creation instant of one session, read from DSH's own projection cache.
  *
  * `SessionHeader.createdAt` is authoritative, but a sidecar row written by an
@@ -96,8 +118,13 @@ const SIDECAR = '.dsh-better-workplace.json';
  * @returns {Promise<number | undefined>}
  */
 async function persistedCreatedAt(sessionId) {
+  // A sidecar key is attacker-reachable input: reject anything that is not a
+  // session id *before* it reaches `join`, so `../../..` cannot turn this into
+  // an arbitrary `*.json` read whose value is then handed back over HTTP.
+  if (typeof sessionId !== 'string' || !SESSION_ID_RE.test(sessionId)) return undefined;
   const home = process.env.DSH_HOME || join(homedir(), '.dsh');
   const file = join(home, 'storages', 'session_projcache', 'sessions', `${sessionId}.json`);
+  if (!isInside(file, home)) return undefined;
   try {
     const data = JSON.parse(await readFile(file, 'utf-8'));
     const value = Number(data?.record?.identity?.createdAt);
@@ -110,6 +137,37 @@ async function persistedCreatedAt(sessionId) {
 
 /** Read-only route the browser half reads the session→folder map from. */
 const SESSION_ROUTE = '/better-workplace/api/sessions';
+
+/**
+ * Hosts a local request may legitimately name.
+ *
+ * The route answers a browser page served from the same loopback surface, so a
+ * `Host` outside this set is either a misconfiguration or DNS rebinding — a page
+ * on `attacker.example` that resolves to 127.0.0.1 and then reads this route as
+ * if it were same-origin. Checking the header is what closes that.
+ */
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+
+/**
+ * Split a `Host` header into name and port without trusting either.
+ *
+ * @param {string} host raw header value
+ * @returns {{ name: string, port: string } | null}
+ */
+function splitHost(host) {
+  const value = String(host ?? '').trim().toLowerCase();
+  if (value.length === 0 || value.length > 255) return null;
+  if (value.startsWith('[')) {
+    const end = value.indexOf(']');
+    if (end < 0) return null;
+    const rest = value.slice(end + 1);
+    if (rest.length > 0 && !rest.startsWith(':')) return null;
+    return { name: value.slice(0, end + 1), port: rest.replace(/^:/, '') };
+  }
+  const colon = value.lastIndexOf(':');
+  if (colon < 0) return { name: value, port: '' };
+  return { name: value.slice(0, colon), port: value.slice(colon + 1) };
+}
 
 /** Defaults mirroring `cordis.patch.yml`. */
 const DEFAULTS = {
@@ -478,16 +536,49 @@ export function apply(ctx, rawConfig) {
       store.remove(sessionId);
       return false;
     }
+    // The row itself must still look like one of ours: one safe segment, no
+    // separators, no `..`.
+    if (!FOLDER_NAME_RE.test(basename(entry.dir))) {
+      store.remove(sessionId);
+      scheduleSave(dirname(entry.dir));
+      return false;
+    }
     const alive = await stat(entry.dir)
       .then((info) => info.isDirectory())
       .catch(() => false);
-    // Anything a user could have written lives in here; leave it alone.
-    if (alive && !(await isOnlyScaffold(entry.dir))) return false;
-    if (alive) await rm(entry.dir, { recursive: true, force: true }).catch(() => {});
+    if (!alive) {
+      store.remove(sessionId);
+      scheduleSave(dirname(entry.dir));
+      return false;
+    }
+    // Anything a user could have written lives in here; leave it alone. This gate
+    // also means the removal below can only ever touch empty category folders.
+    if (!(await isOnlyScaffold(entry.dir))) return false;
+    await dissolveScaffold(entry.dir);
     store.remove(sessionId);
     scheduleSave(dirname(entry.dir));
     if (config.verbose) info_(ctx, `recycled unused ${entry.dir}`);
     return true;
+  }
+
+  /**
+   * Remove the empty category scaffolding, one directory at a time.
+   *
+   * The old code called `rm -r`. Even behind the scaffold gate, a recursive
+   * delete is the wrong primitive for a folder the plugin did not necessarily
+   * create: it removes whatever appears between the check and the call. Removing
+   * five known-empty children and then a non-recursive `rmdir` can only ever
+   * succeed on a directory that is empty by the time it matters.
+   *
+   * @param {string} dir session directory whose categories are all empty
+   */
+  async function dissolveScaffold(dir) {
+    for (const category of categories) {
+      // `rm()` refuses a directory without `recursive`, and `recursive` is the
+      // one thing this function must never use — `rmdir()` fails instead.
+      await rmdir(join(dir, category)).catch(() => {});
+    }
+    await rmdir(dir).catch(() => {});
   }
 
   /**
@@ -794,18 +885,39 @@ export function apply(ctx, rawConfig) {
       const session = agent?.session;
       const sessionId = agent?.id === undefined ? '' : String(agent.id);
       const root = rootFor(session);
-      const target = normalizePath(resolveTargetPath(rawPath, root));
+
+      // Walking out with `..` is refused outright. `normalize()` would resolve
+      // the segments and hide the attempt behind wherever the path lands, and no
+      // legitimate write into a session workspace needs one.
+      if (hasParentTraversal(rawPath)) {
+        return {
+          reason: [
+            '[better-workplace] 路径里包含 `..`，这是绕出工作区的写法。',
+            '请使用相对本会话目录的路径，例如 `<会话目录>/src/file.py`。',
+          ].join('\n'),
+        };
+      }
+
+      // Compare real paths, not lexical ones: a junction or symlink inside the
+      // workspace can point anywhere, and `normalize()` cannot see that.
+      const target = normalizePath(canonicalPath(resolveTargetPath(rawPath, root)));
+      const realRoot = normalizePath(canonicalPath(root));
 
       // Outside the workplace entirely: another project, a temp dir, a mount.
-      if (!isInside(target, normalizePath(root))) return undefined;
+      // Not this plugin's business — but a log line is worth having, because a
+      // model that keeps writing outside the workspace is a signal.
+      if (!isInside(target, realRoot)) {
+        if (config.verbose) info_(ctx, `guard allowed outside-root write: ${target}`);
+        return undefined;
+      }
 
       // Inside the session's own directory: exactly what we want.
       const own = sessionId.length > 0 ? store.dirOf(sessionId) : undefined;
-      if (own && isInside(target, normalizePath(own))) return undefined;
+      if (own && isInside(target, normalizePath(canonicalPath(own)))) return undefined;
 
       // Inside a sibling session's directory is still a root escape: sessions
       // must not write into each other's outputs.
-      const allDirs = store.allDirs();
+      const allDirs = store.allDirs().map((dir) => canonicalPath(dir));
       if (isInsideAnyOf(target, allDirs)) {
         return {
           reason: [
@@ -818,9 +930,8 @@ export function apply(ctx, rawConfig) {
         };
       }
 
-      // Root-level bookkeeping files the plugin and DSH itself create.
-      const base = target.slice(normalizePath(root).length).replace(/^\/+/, '');
-      if (base === SIDECAR.toLowerCase() || base.startsWith('.')) return undefined;
+      // Root-level files DSH or the user asked for by name.
+      const base = target.slice(realRoot.length).replace(/^\/+/, '');
       if (config.allowRootFiles.some((name) => base === name.toLowerCase())) return undefined;
 
       // Nested inside a pre-existing directory under the root — a repo, a
@@ -839,12 +950,18 @@ export function apply(ctx, rawConfig) {
       return {
         reason: [
           '[better-workplace] 不允许把文件直接写在工作区根目录。',
+          // The sidecar is the plugin's own state. It used to be exempted along
+          // with every other dotfile, which let a model rewrite the table that
+          // decides which directory it may write to.
+          base === SIDECAR
+            ? '这是插件的映射文件，由插件自己维护；请改写到本会话目录。'
+            : null,
           rel
             ? `本会话产出目录：\`${rel}/\`。请把目标路径改为 \`${rel}/<分类>/<文件名>\`。`
             : '本会话产出目录正在创建中，请稍后重试。',
           `可用分类：${categoryList}。`,
           '若该文件确实必须位于根目录，请在插件配置的 allowRootFiles 中加入其文件名。',
-        ].join('\n'),
+        ].filter((line) => line !== null).join('\n'),
       };
     });
   }
@@ -869,11 +986,104 @@ export function apply(ctx, rawConfig) {
   ctx.inject(['webServer'], (inner) => {
     const webServer = inner.webServer;
     if (!webServer || typeof webServer.register !== 'function') return;
+
+    /**
+     * Per-process secret the browser half must present.
+     *
+     * Host and Origin checks alone cannot separate "the page DSH served" from
+     * "another process on the same machine": a local program can send any header
+     * it likes. A token minted at apply time and handed only to the authenticated
+     * index render closes that, and it dies with the process.
+     */
+    const accessToken = randomUUID();
+
+    const listeningPort = () => String(webServer.port ?? '');
+
+    /**
+     * Whether the `Host` header names this loopback surface.
+     *
+     * A page on `attacker.example` that resolves to 127.0.0.1 (DNS rebinding)
+     * sends `Host: attacker.example`; refusing anything outside the loopback set
+     * — and any port but the one actually bound — makes that request fail before
+     * the map is read.
+     *
+     * @param {import('node:http').IncomingMessage} request
+     * @returns {boolean}
+     */
+    function hostAllowed(request) {
+      const parts = splitHost(request.headers?.host);
+      if (parts === null) return false;
+      if (!LOOPBACK_HOSTS.has(parts.name)) return false;
+      const port = listeningPort();
+      return parts.port === '' || port === '' || parts.port === port;
+    }
+
+    /**
+     * Whether an `Origin` header, when present, is the page this service served.
+     *
+     * Same-origin `fetch` from the DSH shell sends no `Origin` at all for a GET,
+     * so an absent header stays allowed; a present one has to match `Host`.
+     *
+     * @param {import('node:http').IncomingMessage} request
+     * @returns {boolean}
+     */
+    function originAllowed(request) {
+      const origin = request.headers?.origin;
+      if (origin === undefined || origin === '') return true;
+      try {
+        return new URL(String(origin)).host.toLowerCase() === String(request.headers?.host ?? '').toLowerCase();
+      } catch {
+        return false;
+      }
+    }
+
+    /**
+     * Constant-time comparison of the presented token.
+     *
+     * @param {import('node:http').IncomingMessage} request
+     * @returns {boolean}
+     */
+    function tokenAllowed(request) {
+      const presented = request.headers?.['x-bwp-token'];
+      if (typeof presented !== 'string' || presented.length === 0) return false;
+      const given = Buffer.from(presented, 'utf-8');
+      const expected = Buffer.from(accessToken, 'utf-8');
+      if (given.length !== expected.length) return false;
+      return timingSafeEqual(given, expected);
+    }
+
+    /**
+     * Answer with a status and no body, and never cache it.
+     *
+     * @param {import('node:http').ServerResponse} response
+     * @param {number} status
+     */
+    function refuse(response, status) {
+      response.writeHead(status, {
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      });
+      response.end(status === 405 ? 'method not allowed' : 'refused');
+    }
+
     inner.effect(() => webServer.register({
       kind: 'exact',
       path: SESSION_ROUTE,
       handler: async (request, response) => {
         try {
+          if (request.method !== 'GET' && request.method !== 'HEAD') {
+            refuse(response, 405);
+            return;
+          }
+          if (!hostAllowed(request) || !originAllowed(request)) {
+            refuse(response, 403);
+            return;
+          }
+          if (!tokenAllowed(request)) {
+            refuse(response, 401);
+            return;
+          }
           /**
            * Folder name, never the absolute path.
            *
@@ -922,6 +1132,7 @@ export function apply(ctx, rawConfig) {
           response.writeHead(200, {
             'content-type': 'application/json; charset=utf-8',
             'cache-control': 'no-store',
+            'x-content-type-options': 'nosniff',
           });
           response.end(body);
         } catch (error) {
@@ -931,6 +1142,16 @@ export function apply(ctx, rawConfig) {
         }
       },
     }), 'better-workplace: session map route');
+
+    // Hand the token to the authenticated page and to nothing else. Index rows are
+    // rendered into a response the connection already authorized, so an
+    // unauthenticated client cannot read this global — which is what makes the
+    // token a boundary rather than an obstacle. A page loaded before the plugin
+    // started has no token and simply shows no stamp until it is reloaded.
+    inner.on('webserver/index-inject', (table) => {
+      if (!Array.isArray(table)) return;
+      table.push({ kind: 'global', name: '__BWP__', value: { token: accessToken } });
+    });
   });
 
   // ── Teardown ──────────────────────────────────────────────────────
@@ -957,7 +1178,13 @@ export function apply(ctx, rawConfig) {
 function normalizeConfig(raw) {
   const input = raw && typeof raw === 'object' ? /** @type {Record<string, unknown>} */ (raw) : {};
   const categoryDirs = Array.isArray(input.categoryDirs)
-    ? input.categoryDirs.filter((value) => typeof value === 'string' && /^[A-Za-z0-9._-]+$/.test(value))
+    ? input.categoryDirs.filter((value) => typeof value === 'string'
+      // `.` and `..` are legal characters and illegal directories: `join(dir, '..')`
+      // is the root, which would make the scrubber walk upwards.
+      && /^[A-Za-z0-9._-]+$/.test(value)
+      && value !== '.'
+      && value !== '..'
+      && !value.includes('..'))
     : DEFAULTS.categoryDirs;
   const allowRootFiles = Array.isArray(input.allowRootFiles)
     ? input.allowRootFiles.filter((value) => typeof value === 'string' && value.length > 0)
@@ -1018,4 +1245,6 @@ function info_(ctx, line) {
   } catch {}
   try { console.log(`[better-workplace] ${line}`); } catch {}
 }
+
+
 
