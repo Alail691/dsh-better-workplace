@@ -306,6 +306,21 @@ async function main() {
       check('the draft rule is stated once', prompt.split('一次性草稿放').length === 2, '');
     }
 
+    /**
+     * Identity of a directory, the way the plugin records it.
+     *
+     * Recycling only removes a folder whose row still proves it names the
+     * directory the plugin created, so a fixture that expects recycling has to
+     * carry one — exactly as a real row does after creation.
+     *
+     * @param {string} dir
+     */
+    async function seedIdent(dir) {
+      const { identityOf } = await import('../lib/session-store.js');
+      const { stat } = await import('node:fs/promises');
+      return identityOf(await stat(dir));
+    }
+
     // ── Case 1a: an empty folder left by an abandoned draft is recycled ──
     {
       const root = join(sandbox, 'case1a');
@@ -318,7 +333,14 @@ async function main() {
       await Promise.all(['docs', 'src', 'data', 'assets', 'tmp'].map((c) => mkdir(join(stale, c), { recursive: true })));
       await writeFile(
         join(root, '.dsh-better-workplace.json'),
-        JSON.stringify({ 'sess-stale': { dir: stale, auto: true, at: new Date(2026, 0, 1).getTime() } }),
+        JSON.stringify({
+          'sess-stale': {
+            dir: stale,
+            auto: true,
+            at: new Date(2026, 0, 1).getTime(),
+            ident: await seedIdent(stale),
+          },
+        }),
         'utf-8',
       );
 
@@ -343,6 +365,37 @@ async function main() {
 
       const { dirOf } = await import('../lib/session-store.js');
       check('the mapping points at the fresh folder', dirOf('sess-stale')?.endsWith('20260304093000'), dirOf('sess-stale'));
+    }
+
+    // ── Case 1g: a row that cannot prove ownership keeps its folder ─────
+    {
+      const root = join(sandbox, 'case1g');
+      await mkdir(root, { recursive: true });
+      const plugin = await import(pluginUrl);
+
+      // Shaped exactly like a plugin row, but with no identity: a hand-edited
+      // sidecar, or a row carried over from another machine. Empty and correctly
+      // named, so only the ownership check can tell it apart from a draft shell.
+      const foreign = join(root, '20260101000000');
+      await Promise.all(
+        ['docs', 'src', 'data', 'assets', 'tmp'].map((c) => mkdir(join(foreign, c), { recursive: true })),
+      );
+      await writeFile(
+        join(root, '.dsh-better-workplace.json'),
+        JSON.stringify({ 'sess-foreign': { dir: foreign, auto: true, at: new Date(2026, 0, 1).getTime() } }),
+        'utf-8',
+      );
+
+      const harness = makeContext(root);
+      plugin.apply(harness.ctx, { guardEnabled: true });
+      const session = makeSession('sess-foreign', { cwd: root, createdAt: new Date(2026, 0, 1).getTime() });
+      await harness.emit('session/created', session);
+      await new Promise((r) => setTimeout(r, 120));
+
+      const dirs = await listDirs(root);
+      check('an unproven folder is left on disk', dirs.includes('20260101000000'), dirs.join(','));
+      const { get } = await import('../lib/session-store.js');
+      check('an unproven row is dropped from the map', get('sess-foreign') === undefined);
     }
 
     // ── Case 1b: a folder with real files is never recycled ─────────────
@@ -381,7 +434,14 @@ async function main() {
       await Promise.all(['docs', 'src'].map((c) => mkdir(join(shell, c), { recursive: true })));
       await writeFile(
         join(root, '.dsh-better-workplace.json'),
-        JSON.stringify({ 'sess-gone': { dir: shell, auto: true, at: new Date(2026, 0, 1).getTime() } }),
+        JSON.stringify({
+          'sess-gone': {
+            dir: shell,
+            auto: true,
+            at: new Date(2026, 0, 1).getTime(),
+            ident: await seedIdent(shell),
+          },
+        }),
         'utf-8',
       );
 
@@ -428,7 +488,14 @@ async function main() {
       await mkdir(join(shell, 'docs'), { recursive: true });
       await writeFile(
         join(root, '.dsh-better-workplace.json'),
-        JSON.stringify({ 'sess-ghost': { dir: shell, auto: true, at: new Date(2026, 0, 1).getTime() } }),
+        JSON.stringify({
+          'sess-ghost': {
+            dir: shell,
+            auto: true,
+            at: new Date(2026, 0, 1).getTime(),
+            ident: await seedIdent(shell),
+          },
+        }),
         'utf-8',
       );
 
@@ -892,6 +959,15 @@ async function main() {
       });
       check('a write method is refused', posting.status === 405, String(posting.status));
 
+      const portless = await harness.fetchRoute('/better-workplace/api/sessions', {
+        headers: { host: '127.0.0.1', 'x-bwp-token': token },
+      });
+      check(
+        'a Host without the listening port is refused',
+        portless.status === 403,
+        String(portless.status),
+      );
+
       const traversalWrite = harness.guard({
         name: 'write',
         arguments: { file_path: '20260101000000/../../escape.txt', content: 'x' },
@@ -932,7 +1008,64 @@ async function main() {
         'a well-formed row survives beside them',
         dropped.body?.sessions?.['sess-ok-row'] !== undefined,
       );
+
+      // The map decides which directory a session may write to, so it stays
+      // closed even for a workspace that lists it as an allowed root file.
+      const listRoot = join(sandbox, 'case10c');
+      await mkdir(listRoot, { recursive: true });
+      const listMount = makeContext(listRoot);
+      plugin.apply(listMount.ctx, {
+        guardEnabled: true,
+        allowRootFiles: ['.dsh-better-workplace.json'],
+      });
+      const listSession = makeSession('sess-list', { cwd: listRoot, createdAt: Date.now() });
+      await listMount.emit('session/created', listSession);
+      const sidecarWrite = listMount.guard({
+        name: 'write',
+        arguments: { file_path: '.dsh-better-workplace.json', content: '{}' },
+        agent: { id: 'sess-list', session: listSession },
+      });
+      check('the map file stays closed even when allow-listed', sidecarWrite !== undefined);
     }
+    // ── Case 11: the sidecar is never written through a link ────────────
+    {
+      const root = join(sandbox, 'case11');
+      await mkdir(root, { recursive: true });
+      const fsx = await import('node:fs/promises');
+      const store = await import('../lib/session-store.js');
+      const sidecar = join(root, '.dsh-better-workplace.json');
+      const target = join(root, 'precious.txt');
+      await writeFile(target, 'do not truncate me', 'utf-8');
+      store.clear();
+      store.registerRoot(root);
+
+      if (process.platform !== 'win32') {
+        // A link at the sidecar path would make an ordinary save truncate the
+        // file it points at. The writer must refuse instead of following it.
+        await fsx.symlink(target, sidecar);
+        let refused = false;
+        try {
+          await store.save(sidecar, root);
+        } catch {
+          refused = true;
+        }
+        check('a symlinked sidecar is refused', refused);
+        check(
+          'the link target is left untouched',
+          (await fsx.readFile(target, 'utf-8')) === 'do not truncate me',
+        );
+        await fsx.unlink(sidecar).catch(() => {});
+      }
+
+      store.clear();
+      store.registerRoot(root);
+      await store.save(sidecar, root);
+      const written = (await fsx.readFile(sidecar, 'utf-8')).trim();
+      check('an ordinary save still writes the map', written.startsWith('{') && written.endsWith('}'));
+      const leftovers = (await fsx.readdir(root)).filter((name) => name.endsWith('.tmp'));
+      check('the save leaves no temporary file behind', leftovers.length === 0, leftovers.join(','));
+    }
+
   } finally {
     await rm(sandbox, { recursive: true, force: true }).catch(() => {});
   }

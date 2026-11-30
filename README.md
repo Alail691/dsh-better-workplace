@@ -276,7 +276,7 @@ dsh-better-workplace/
 │   ├── session-store.js  # 会话 ID → 目录 的持久映射（sidecar）
 │   └── client.js         # 浏览器侧：会话 hover 卡片时间（web bundle）
 ├── test/
-│   ├── harness.mjs       # 77 条断言，不需要 DSH：node test/harness.mjs
+│   ├── harness.mjs       # 83 条断言，不需要 DSH：node test/harness.mjs
 │   └── client.mjs        # 46 条断言，不需要浏览器：node test/client.mjs
 ├── locale/
 │   ├── en.json           # 插件元数据（标题、描述）

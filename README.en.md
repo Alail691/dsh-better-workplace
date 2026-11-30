@@ -312,7 +312,7 @@ dsh-better-workplace/
 │   ├── session-store.js  # Persistent SessionId → dirPath mapping (sidecar)
 │   └── client.js         # Browser half: session hover card stamp (web bundle)
 ├── test/
-│   ├── harness.mjs       # 77 assertions, no DSH needed: node test/harness.mjs
+│   ├── harness.mjs       # 83 assertions, no DSH needed: node test/harness.mjs
 │   └── client.mjs        # 46 assertions on the bundle, no browser: node test/client.mjs
 ├── locale/
 │   ├── en.json           # Plugin metadata (title, description)

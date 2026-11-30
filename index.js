@@ -543,18 +543,35 @@ export function apply(ctx, rawConfig) {
       scheduleSave(dirname(entry.dir));
       return false;
     }
-    const alive = await stat(entry.dir)
-      .then((info) => info.isDirectory())
-      .catch(() => false);
-    if (!alive) {
+    const stats = await stat(entry.dir).catch(() => undefined);
+    if (!stats || !stats.isDirectory()) {
       store.remove(sessionId);
       scheduleSave(dirname(entry.dir));
+      return false;
+    }
+    // Ownership, not shape. The checks above prove the row looks like one of
+    // ours and that the folder is empty; neither proves this plugin created it.
+    // A row that cannot prove it names the directory it was written for is
+    // therefore dropped from the map and left alone on disk.
+    if (!store.identMatches(entry, stats)) {
+      store.remove(sessionId);
+      scheduleSave(dirname(entry.dir));
+      if (config.verbose) info_(ctx, `kept ${entry.dir}: ownership not confirmed`);
       return false;
     }
     // Anything a user could have written lives in here; leave it alone. This gate
     // also means the removal below can only ever touch empty category folders.
     if (!(await isOnlyScaffold(entry.dir))) return false;
-    await dissolveScaffold(entry.dir);
+    try {
+      await dissolveScaffold(entry.dir);
+    } catch (error) {
+      // The folder resolves somewhere else — a junction swapped in between the
+      // check and the call. Leave the disk alone and forget the row.
+      warn(ctx, `workspace teardown skipped for ${entry.dir}: ${messageOf(error)}`);
+      store.remove(sessionId);
+      scheduleSave(dirname(entry.dir));
+      return false;
+    }
     store.remove(sessionId);
     scheduleSave(dirname(entry.dir));
     if (config.verbose) info_(ctx, `recycled unused ${entry.dir}`);
@@ -573,6 +590,15 @@ export function apply(ctx, rawConfig) {
    * @param {string} dir session directory whose categories are all empty
    */
   async function dissolveScaffold(dir) {
+    // A junction at `dir` would make every child path refer to a directory
+    // outside the workspace, and `isOnlyScaffold` cannot see that: it reads
+    // through the link. Require the resolved directory to sit directly in the
+    // resolved parent before touching anything.
+    const realDir = normalizePath(canonicalPath(dir));
+    const realParent = normalizePath(canonicalPath(dirname(dir)));
+    if (dirname(realDir) !== realParent) {
+      throw new Error(`resolves outside ${dirname(dir)}`);
+    }
     for (const category of categories) {
       // `rm()` refuses a directory without `recursive`, and `recursive` is the
       // one thing this function must never use — `rmdir()` fails instead.
@@ -662,6 +688,13 @@ export function apply(ctx, rawConfig) {
     await Promise.all(
       categories.map((category) => mkdir(join(candidate, category), { recursive: true })),
     );
+
+    // Record which directory this is, not only where it is. The row becomes
+    // evidence of ownership, so a later cleanup can tell the folder this plugin
+    // created from a folder a hand-edited sidecar merely names.
+    await stat(candidate)
+      .then((info) => store.setIdent(sessionId, info))
+      .catch(() => {});
 
     // Flush once immediately: a restart inside the debounce window would
     // otherwise lose the mapping and hand a restored session a second
@@ -900,8 +933,22 @@ export function apply(ctx, rawConfig) {
 
       // Compare real paths, not lexical ones: a junction or symlink inside the
       // workspace can point anywhere, and `normalize()` cannot see that.
+      const literal = normalizePath(resolveTargetPath(rawPath, root));
       const target = normalizePath(canonicalPath(resolveTargetPath(rawPath, root)));
       const realRoot = normalizePath(canonicalPath(root));
+
+      // The path says one thing, the filesystem another: something inside the
+      // workspace is a link to a place outside it. Writing outside the root is
+      // allowed when the path itself says so — that is the user's own business —
+      // but a path that lies about where it lands is not.
+      if (isInside(literal, realRoot) && !isInside(target, realRoot)) {
+        return {
+          reason: [
+            '[better-workplace] 该路径经链接指向工作区之外。',
+            '请在真实位置创建，或改写到本会话目录。',
+          ].join('\n'),
+        };
+      }
 
       // Outside the workplace entirely: another project, a temp dir, a mount.
       // Not this plugin's business — but a log line is worth having, because a
@@ -932,6 +979,20 @@ export function apply(ctx, rawConfig) {
 
       // Root-level files DSH or the user asked for by name.
       const base = target.slice(realRoot.length).replace(/^\/+/, '');
+
+      // The map is the plugin's own state and stays closed even for a workspace
+      // that lists it in `allowRootFiles`: the file decides which directory a
+      // session may write to, so anything that can edit it can grant itself any
+      // directory. Checked before the allow-list on purpose.
+      if (base === SIDECAR || base.toLowerCase() === SIDECAR) {
+        return {
+          reason: [
+            '[better-workplace] 这是插件的映射文件，由插件自己维护，不接受工具写入。',
+            '请改写到本会话目录。',
+          ].join('\n'),
+        };
+      }
+
       if (config.allowRootFiles.some((name) => base === name.toLowerCase())) return undefined;
 
       // Nested inside a pre-existing directory under the root — a repo, a
@@ -950,12 +1011,6 @@ export function apply(ctx, rawConfig) {
       return {
         reason: [
           '[better-workplace] 不允许把文件直接写在工作区根目录。',
-          // The sidecar is the plugin's own state. It used to be exempted along
-          // with every other dotfile, which let a model rewrite the table that
-          // decides which directory it may write to.
-          base === SIDECAR
-            ? '这是插件的映射文件，由插件自己维护；请改写到本会话目录。'
-            : null,
           rel
             ? `本会话产出目录：\`${rel}/\`。请把目标路径改为 \`${rel}/<分类>/<文件名>\`。`
             : '本会话产出目录正在创建中，请稍后重试。',
@@ -1015,7 +1070,11 @@ export function apply(ctx, rawConfig) {
       if (parts === null) return false;
       if (!LOOPBACK_HOSTS.has(parts.name)) return false;
       const port = listeningPort();
-      return parts.port === '' || port === '' || parts.port === port;
+      // A known port must match exactly: `Host: 127.0.0.1` without the port is
+      // what a rebinding attempt looks like. The one legitimate absence is a
+      // service that has not bound yet, covered by `port === ''`.
+      if (port === '') return true;
+      return parts.port === port;
     }
 
     /**
