@@ -1,7 +1,7 @@
 {
   "name": "dsh-better-workplace",
-  "version": "1.1.0",
-  "description": "Per-session workspace subdirectories for DSH — every conversation writes into its own categorized folder instead of littering the workplace root",
+  "version": "1.2.0",
+  "description": "Per-session workspace subdirectories for DSH: every conversation writes into its own YYYYMMDDHHmmss folder with docs/src/data/assets/tmp category subfolders.",
   "type": "module",
   "main": "index.js",
   "exports": {

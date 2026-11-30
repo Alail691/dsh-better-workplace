@@ -8,7 +8,7 @@
  * Run: node test/harness.mjs
  */
 
-import { mkdtemp, rm, mkdir, writeFile, readdir, stat } from 'node:fs/promises';
+import { mkdtemp, rm, mkdir, writeFile, readdir, stat, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -139,28 +139,25 @@ async function main() {
   const sandbox = await mkdtemp(join(tmpdir(), 'bwp-'));
 
   try {
-    // ── Case 1: creation uses the timestamp fallback, then renames ──────
+    // ── Case 1: default datetime naming, stable for the session ────────
     {
       const root = join(sandbox, 'case1');
       await mkdir(root, { recursive: true });
       const harness = makeContext(root);
       const plugin = await import(pluginUrl);
-      plugin.apply(harness.ctx, { guardEnabled: true, namingStrategy: 'semantic' });
+      plugin.apply(harness.ctx, { guardEnabled: true });
 
-      const session = makeSession('sess-alpha', { cwd: root, createdAt: Date.parse('2026-03-04T05:06:07Z') });
+      // Local-time construction keeps the expectation timezone-independent.
+      const createdAt = new Date(2026, 2, 4, 5, 6, 7).getTime();
+      const session = makeSession('sess-alpha', { cwd: root, createdAt });
       await harness.emit('session/created', session);
       await new Promise((r) => setTimeout(r, 50));
 
       const afterCreate = await listDirs(root);
       check('session/created makes exactly one directory', afterCreate.length === 1, afterCreate.join(','));
-      check(
-        'fallback name is YYYY-MM-DD-hash6',
-        /^\d{4}-\d{2}-\d{2}-[0-9a-f]{6}$/.test(afterCreate[0] ?? ''),
-        afterCreate[0],
-      );
+      check('directory name is YYYYMMDDHHmmss', afterCreate[0] === '20260304050607', afterCreate[0]);
 
-      const dirPath = join(root, afterCreate[0]);
-      const categories = await listDirs(dirPath);
+      const categories = await listDirs(join(root, afterCreate[0]));
       check(
         'category folders created',
         ['assets', 'data', 'docs', 'src', 'tmp'].every((name) => categories.includes(name)),
@@ -170,15 +167,40 @@ async function main() {
       await harness.emit('session/event', session, userMessageEvent(session, '帮我写一个 Python 爬虫抓取商品数据'));
       await new Promise((r) => setTimeout(r, 80));
 
-      const afterRename = await listDirs(root);
-      check('timestamp name renamed to a semantic slug', afterRename.length === 1 && afterRename[0] !== afterCreate[0], afterRename.join(','));
-      check('slug is ascii kebab', /^[a-z0-9]+(-[a-z0-9]+)*$/.test(afterRename[0] ?? ''), afterRename[0]);
-      const renamedCategories = await listDirs(join(root, afterRename[0]));
-      check('categories survive the rename', renamedCategories.length >= 5, renamedCategories.join(','));
+      const afterMessage = await listDirs(root);
+      check(
+        'the first message does not rename a datetime directory',
+        afterMessage.length === 1 && afterMessage[0] === afterCreate[0],
+        afterMessage.join(','),
+      );
 
       const prompt = harness.renderContext({ id: 'sess-alpha', session });
-      check('prompt names the session directory', prompt.includes(afterRename[0]), prompt.split('\n')[2] ?? '');
+      check('prompt names the session directory', prompt.includes(afterCreate[0]), '');
+      check('prompt does not leak the absolute path', !prompt.includes(root), '');
       check('prompt lists the categories', prompt.includes('src/') && prompt.includes('docs/'), '');
+    }
+
+    // ── Case 1b: semantic strategy is still available on request ────────
+    {
+      const root = join(sandbox, 'case1b');
+      await mkdir(root, { recursive: true });
+      const harness = makeContext(root);
+      const plugin = await import(pluginUrl);
+      plugin.apply(harness.ctx, { namingStrategy: 'semantic', namingScript: 'en' });
+
+      const session = makeSession('sess-slug', { cwd: root });
+      await harness.emit('session/created', session);
+      await new Promise((r) => setTimeout(r, 40));
+      const beforeRename = (await listDirs(root))[0];
+
+      await harness.emit('session/event', session, userMessageEvent(session, 'Build a python scraper for product data'));
+      await new Promise((r) => setTimeout(r, 80));
+      const afterRename = (await listDirs(root))[0];
+
+      check('semantic mode renames the directory', afterRename !== beforeRename, `${beforeRename} -> ${afterRename}`);
+      check('semantic name is an ascii kebab slug', /^[a-z0-9]+(-[a-z0-9]+)*$/.test(afterRename), afterRename);
+      const renamedCategories = await listDirs(join(root, afterRename));
+      check('categories survive the rename', renamedCategories.length >= 5, renamedCategories.join(','));
     }
 
     // ── Case 2: guard decisions ────────────────────────────────────────
@@ -328,6 +350,34 @@ async function main() {
       await new Promise((r) => setTimeout(r, 60));
       const after = await listDirs(root);
       check('restored session reuses its directory', before.length === after.length, after.join(','));
+    }
+
+    // ── Case 7: two workplace roots keep separate sidecars ────────────
+    {
+      const rootA = join(sandbox, 'case7a');
+      const rootB = join(sandbox, 'case7b');
+      await mkdir(rootA, { recursive: true });
+      await mkdir(rootB, { recursive: true });
+      const plugin = await import(pluginUrl);
+
+      const mountA = makeContext(rootA);
+      plugin.apply(mountA.ctx, { workplaceRoot: rootA });
+      await mountA.emit('session/created', makeSession('sess-root-a', { cwd: rootA }));
+      await new Promise((r) => setTimeout(r, 80));
+
+      // Mounting the second root re-reads its own sidecar; the merge must not
+      // wipe the rows root A already registered.
+      const mountB = makeContext(rootB);
+      plugin.apply(mountB.ctx, { workplaceRoot: rootB });
+      await mountB.emit('session/created', makeSession('sess-root-b', { cwd: rootB }));
+      await new Promise((r) => setTimeout(r, 80));
+
+      const sidecarA = JSON.parse(await readFile(join(rootA, '.dsh-better-workplace.json'), 'utf-8'));
+      const sidecarB = JSON.parse(await readFile(join(rootB, '.dsh-better-workplace.json'), 'utf-8'));
+      check('root A sidecar keeps its session', 'sess-root-a' in sidecarA, Object.keys(sidecarA).join(','));
+      check('root A sidecar excludes the other root', !('sess-root-b' in sidecarA), Object.keys(sidecarA).join(','));
+      check('root B sidecar keeps its session', 'sess-root-b' in sidecarB, Object.keys(sidecarB).join(','));
+      check('root B sidecar excludes the other root', !('sess-root-a' in sidecarB), Object.keys(sidecarB).join(','));
     }
   } finally {
     await rm(sandbox, { recursive: true, force: true }).catch(() => {});

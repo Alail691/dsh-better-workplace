@@ -11,8 +11,10 @@
  *   category folders (docs/src/data/assets/tmp). Four cooperating layers:
  *
  *     1. session/created        — create the session directory + categories
- *     2. session/event          — rename the timestamp fallback to a semantic
- *                                 slug as soon as the first user message exists
+ *     2. session/event          — (semantic strategy only) rename to a slug as
+ *                                 soon as the first user message exists; with
+ *                                 the default datetime strategy the name is
+ *                                 final at creation and nothing renames it
  *     3. systemPrompt.context   — tell this specific agent where its directory
  *                                 is, on every assembly
  *     4. tools.guard            — reject stray root-level writes and any write
@@ -82,12 +84,20 @@ const SIDECAR = '.dsh-better-workplace.json';
 const DEFAULTS = {
   guardEnabled: true,
   categoryDirs: ['docs', 'src', 'data', 'assets', 'tmp'],
-  namingStrategy: 'semantic',
+  // `datetime` is the default on purpose: a conversation directory is
+  // identified by WHEN it started (YYYYMMDDHHmmss), which is stable for the
+  // whole session, needs no slug or transliteration, and never embeds a path
+  // fragment. `semantic` is opt-in for users who want readable names.
+  namingStrategy: 'datetime',
+  namingScript: 'auto',
   workplaceRoot: '',
   allowRootFiles: [],
   locale: 'zh',
   verbose: false,
 };
+
+/** Accepted values for `namingStrategy`. */
+const NAMING_STRATEGIES = new Set(['datetime', 'semantic', 'timestamp']);
 
 /** Human-readable purpose of each category folder. */
 const CATEGORY_TEXT = {
@@ -133,26 +143,46 @@ export function apply(ctx, rawConfig) {
       || process.cwd(),
   );
 
-  const sidecarPath = join(defaultRoot, SIDECAR);
+  // One sidecar per workplace root: the mapping is a property of that root, and
+  // a single global file would land wherever the DSH process happens to boot
+  // from (observed writing into the profile directory) instead of next to the
+  // sessions it describes.
+  /** @type {Map<string, string>} normalized root → sidecar path */
+  const sidecars = new Map();
+  /** @type {Map<string, ReturnType<typeof setTimeout>>} normalized root → timer */
+  const saveTimers = new Map();
 
-  /** @type {ReturnType<typeof setTimeout> | null} */
-  let saveTimer = null;
-
-  /** Debounced sidecar flush — session churn must not write per event. */
-  function scheduleSave() {
-    if (saveTimer) clearTimeout(saveTimer);
-    saveTimer = setTimeout(() => {
-      saveTimer = null;
-      store.save(sidecarPath).catch((error) => {
-        warn(ctx, `sidecar write failed: ${messageOf(error)}`);
-      });
-    }, 1500);
+  /**
+   * Sidecar path for a root, loading the previous run's mapping on first use.
+   *
+   * @param {string} root absolute workplace root
+   * @returns {string} absolute sidecar path
+   */
+  function sidecarFor(root) {
+    const key = normalizePath(root);
+    const known = sidecars.get(key);
+    if (known) return known;
+    const file = join(root, SIDECAR);
+    sidecars.set(key, file);
+    // Merge: several roots may be live in one process, and each contributes its
+    // own rows to the shared in-memory map.
+    store.loadSync(file, true);
+    return file;
   }
 
-  // Restore the previous run's mapping before any session event can fire.
-  // Synchronous: a restored session must reuse its old directory, and
-  // `session/created` cannot await this.
-  store.loadSync(sidecarPath);
+  /** Debounced sidecar flush — session churn must not write per event. */
+  function scheduleSave(root = defaultRoot) {
+    const target = root;
+    const key = normalizePath(target);
+    const pending = saveTimers.get(key);
+    if (pending) clearTimeout(pending);
+    saveTimers.set(key, setTimeout(() => {
+      saveTimers.delete(key);
+      store.save(sidecarFor(target), target).catch((error) => {
+        warn(ctx, `sidecar write failed: ${messageOf(error)}`);
+      });
+    }, 1500));
+  }
 
   /**
    * Effective workplace root for one session.
@@ -164,6 +194,11 @@ export function apply(ctx, rawConfig) {
     const cwd = session?.header?.cwd;
     return typeof cwd === 'string' && cwd.length > 0 ? resolve(cwd) : defaultRoot;
   }
+
+  // Restore the previous run's mapping before any session event can fire.
+  // Synchronous: a restored session must reuse its old directory, and
+  // `session/created` cannot await this.
+  store.loadSync(sidecarFor(defaultRoot), true);
 
   /**
    * Read the plain text of a message's content blocks.
@@ -179,6 +214,67 @@ export function apply(ctx, rawConfig) {
       .map((block) => block.text)
       .join('\n')
       .trim();
+  }
+
+  /**
+   * The first real user message of a session, read back from its log.
+   *
+   * Needed for restored sessions: they never see `session/created`, and the
+   * message that should have named the directory was logged in a previous DSH
+   * run. Without this a reopened conversation loses the text its semantic name
+   * should be built from.
+   *
+   * @param {object} session live Session
+   * @returns {string} message text, or '' when the session has none yet
+   */
+  function firstUserText(session) {
+    const isUserAuthored = (source) => !source || source.kind === 'user';
+
+    try {
+      const messages = session?.deriveMessages?.();
+      if (Array.isArray(messages)) {
+        for (const message of messages) {
+          if (message?.role !== 'user') continue;
+          if (!isUserAuthored(message.source)) continue;
+          const body = textOfMessage(message);
+          if (body.length > 0) return body;
+        }
+      }
+    } catch {}
+
+    try {
+      const events = session?.snapshotEvents?.();
+      if (Array.isArray(events)) {
+        for (const event of events) {
+          if (event?.type !== 'user/message') continue;
+          if (!isUserAuthored(event.data?.source)) continue;
+          const body = textOfMessage(event.data);
+          if (body.length > 0) return body;
+        }
+      }
+    } catch {}
+
+    return '';
+  }
+
+  /**
+   * Strings that must never become part of a directory name: the workspace
+   * folder itself (a message naming it describes the layout, not the topic)
+   * and the category names.
+   *
+   * @param {string} root absolute workplace root
+   * @returns {Set<string>}
+   */
+  function namingIgnore(root) {
+    const ignore = new Set();
+    for (const category of config.categoryDirs) ignore.add(category.toLowerCase());
+    const base = root.split(/[\\/]/).filter(Boolean).pop() ?? '';
+    if (base.length > 0) {
+      ignore.add(base.toLowerCase());
+      const trimmed = base.replace(/[0-9]+$/, '');
+      if (trimmed.length > 0) ignore.add(trimmed.toLowerCase());
+    }
+    return ignore;
   }
 
   /**
@@ -212,7 +308,16 @@ export function apply(ctx, rawConfig) {
     if (sessionId.length === 0) throw new Error('session has no id');
 
     const existing = store.get(sessionId);
-    if (existing) return existing.dir;
+    if (existing) {
+      // A sidecar row can outlive its directory (manual cleanup, a workspace
+      // moved between disks). Recreate rather than point the prompt at a path
+      // that does not exist.
+      const alive = await stat(existing.dir)
+        .then((info) => info.isDirectory())
+        .catch(() => false);
+      if (alive) return existing.dir;
+      store.remove(sessionId);
+    }
 
     // Subagents share their parent's workspace.
     const parentId = session?.header?.parentSession;
@@ -228,29 +333,47 @@ export function apply(ctx, rawConfig) {
     const root = rootFor(session);
     const createdAt = Number(session?.header?.createdAt) || Date.now();
     const { dirName, semantic } = generateDirName({
-      text: hintText,
+      text: hintText ?? firstUserText(session),
       createdAt,
       strategy: config.namingStrategy,
+      script: config.namingScript,
+      ignore: namingIgnore(root),
       fallbackKey: sessionId,
     });
 
     let candidate = join(root, dirName);
     if (takenByOther(candidate, sessionId)) {
-      candidate = join(root, `${dirName}-${sessionId.slice(-4)}`);
+      // Two conversations can start inside the same second (a script opening
+      // several sessions). Keep the readable form and add the smallest free
+      // ordinal: 20261130145430, 20261130145430-2, ...
+      for (let ordinal = 2; ordinal < 100; ordinal += 1) {
+        const next = join(root, `${dirName}-${ordinal}`);
+        if (takenByOther(next, sessionId)) continue;
+        candidate = next;
+        break;
+      }
     }
 
     store.set(sessionId, candidate, !semantic);
-    scheduleSave();
+    scheduleSave(root);
 
     await mkdir(candidate, { recursive: true });
     await Promise.all(
       categories.map((category) => mkdir(join(candidate, category), { recursive: true })),
     );
+
+    // Flush once immediately: a restart inside the debounce window would
+    // otherwise lose the mapping and hand a restored session a second
+    // directory under a new name.
+    await store.save(sidecarFor(root), root).catch((error) => {
+      warn(ctx, `sidecar write failed: ${messageOf(error)}`);
+    });
+
     return candidate;
   }
 
   /**
-   * Rename a session workspace from the timestamp fallback to a semantic slug.
+   * Rename a session workspace to the semantic slug of its first message.
    *
    * Runs once per session, when the first user message supplies the text. A
    * failed rename (target exists, permissions) silently keeps the old name —
@@ -261,14 +384,22 @@ export function apply(ctx, rawConfig) {
    * @param {string} bodyText first user message text
    */
   async function upgradeName(session, bodyText) {
+    // Only the `semantic` strategy renames. A datetime/timestamp directory is
+    // already final: renaming it would break the invariant that the name is the
+    // moment the conversation started.
+    if (config.namingStrategy !== 'semantic') return;
+
     const sessionId = String(session.id);
     const entry = store.get(sessionId);
     if (!entry || !entry.auto) return;
 
-    const slug = slugify(bodyText);
+    const root = rootFor(session);
+    const slug = slugify(bodyText, {
+      script: config.namingScript,
+      ignore: namingIgnore(root),
+    });
     if (slug.length === 0) return;
 
-    const root = rootFor(session);
     const previous = entry.dir;
 
     let target = join(root, slug);
@@ -374,15 +505,16 @@ export function apply(ctx, rawConfig) {
       return [
         '## 会话工作目录',
         '',
-        `本会话的产出目录：\`${rel}/\`（绝对路径 \`${dir}\`）。`,
+        `本会话的产出目录是工作区下的 \`${rel}/\`（只写这个名字，不要拼绝对路径）。`,
         '',
         '目录内已预建分类子目录：',
         categoryLines,
         '',
         '规则：',
-        `1. 所有新建文件都写入 \`${rel}/\` 之下，不要写在工作区根目录。`,
-        '2. 按内容选择分类子目录，例如脚本放 `src/`、数据放 `data/`、说明放 `docs/`。',
-        '3. 引用文件时给出完整相对路径，例如 `' + rel + '/src/main.py`。',
+        `1. 所有新建文件都写进 \`${rel}/\`，不要留在工作区根目录。`,
+        '2. 按内容选择分类子目录，例如脚本放 `src/`、数据放 `data/`、文档放 `docs/`。',
+        '3. 引用文件时用目录名开头的相对路径，例如 `' + rel + '/src/main.py`。',
+        '4. 一次性草稿放 `tmp/`。',
         '4. 一次性草稿放 `tmp/`，不要留在根目录。',
         '',
         guardNote,
@@ -462,10 +594,8 @@ export function apply(ctx, rawConfig) {
   // timer needs an explicit owner.
 
   ctx.effect(() => () => {
-    if (saveTimer) {
-      clearTimeout(saveTimer);
-      saveTimer = null;
-    }
+    for (const timer of saveTimers.values()) clearTimeout(timer);
+    saveTimers.clear();
   });
 }
 
@@ -491,7 +621,12 @@ function normalizeConfig(raw) {
   return {
     guardEnabled: input.guardEnabled !== false,
     categoryDirs,
-    namingStrategy: input.namingStrategy === 'timestamp' ? 'timestamp' : 'semantic',
+    namingStrategy: NAMING_STRATEGIES.has(input.namingStrategy)
+      ? /** @type {'datetime'|'semantic'|'timestamp'} */ (input.namingStrategy)
+      : DEFAULTS.namingStrategy,
+    namingScript: input.namingScript === 'zh' || input.namingScript === 'en'
+      ? input.namingScript
+      : DEFAULTS.namingScript,
     workplaceRoot: typeof input.workplaceRoot === 'string' ? input.workplaceRoot : '',
     allowRootFiles,
     locale: input.locale === 'en' ? 'en' : 'zh',

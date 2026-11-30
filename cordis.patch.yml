@@ -18,8 +18,11 @@
 #
 #   guardEnabled    true               reject file writes that land in the
 #                                      workplace root instead of the session dir
-#   namingStrategy  semantic           semantic -> slug from the first user
-#                                      message; timestamp -> YYYY-MM-DD-hash6
+#   namingStrategy  datetime           datetime  -> YYYYMMDDHHmmss, the moment
+#                                      the conversation started (default)
+#                                      semantic  -> slug from the first message
+#                                      timestamp -> YYYY-MM-DD-hash6
+#   namingScript    auto               for semantic names: auto | zh | en
 #   categoryDirs    [docs, src, data, assets, tmp]
 #                                      subdirectories pre-created per session
 #   workplaceRoot   ''                 override the root; empty means "use the
@@ -37,7 +40,8 @@
       name: dsh-better-workplace
       config:
         guardEnabled: true
-        namingStrategy: semantic
+        namingStrategy: datetime
+        namingScript: auto
         categoryDirs:
           - docs
           - src

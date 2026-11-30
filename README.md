@@ -22,21 +22,22 @@ workplace/                     # Before
 
 ## Solution
 
-This plugin gives each session its own subdirectory with categorized folders:
+Every conversation gets one folder named after the second it started
+(`YYYYMMDDHHmmss`), and everything that conversation produces goes inside it,
+sorted by kind:
 
 ```
-workplace/                     # After
-├── 2026-11-28-python-scraper/
+workplace/                          # After
+├── 20261130145430/                 # conversation started 14:54:30
+│   ├── docs/                       # reports, notes, plans
+│   ├── src/                        # code, scripts
+│   ├── data/                       # CSV, JSON, datasets
+│   ├── assets/                     # images, media
+│   └── tmp/                        # scratch, logs
+├── 20261130150712/
 │   ├── docs/
-│   ├── src/
-│   ├── data/
-│   ├── assets/
-│   └── tmp/
-├── 2026-11-28-excel-cleanup/
-│   ├── docs/
-│   ├── src/
-│   └── data/
-└── .dsh-better-workplace.json  # Session→directory mapping
+│   └── src/
+└── .dsh-better-workplace.json      # SessionId → folder mapping
 ```
 
 ## How It Works
@@ -73,8 +74,8 @@ Add to your profile's `cordis.patch.yml`:
 ```yaml
 - id: better-workplace
   config:
-    guardEnabled: true          # Enable tool-layer + filesystem interception
-    namingStrategy: semantic    # 'semantic' or 'timestamp'
+    guardEnabled: true          # reject writes into the workplace root
+    namingStrategy: datetime    # datetime | semantic | timestamp
     categoryDirs:               # Subdirectory categories
       - docs
       - src
@@ -88,27 +89,44 @@ Add to your profile's `cordis.patch.yml`:
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `guardEnabled` | `boolean` | `true` | Enable all guard layers (tool guard + fs intent). Set `false` for prompt-only mode. |
+| `guardEnabled` | `boolean` | `true` | Reject file writes that land in the workplace root or in another session's directory. Set `false` for prompt-only mode. |
 | `categoryDirs` | `string[]` | `['docs','src','data','assets','tmp']` | Subdirectory categories inside each session workspace. |
-| `namingStrategy` | `'semantic' \| 'timestamp'` | `'semantic'` | `semantic`: extract English keywords from session title; `timestamp`: `YYYY-MM-DD-hash` format. |
+| `namingStrategy` | `'datetime' \| 'semantic' \| 'timestamp'` | `'datetime'` | `datetime`: `YYYYMMDDHHmmss` at session start; `semantic`: slug from the first user message; `timestamp`: `YYYY-MM-DD-hash6`. |
+| `namingScript` | `'auto' \| 'zh' \| 'en'` | `'auto'` | Alphabet allowed in a `semantic` name. |
+| `allowRootFiles` | `string[]` | `[]` | Filenames still allowed at the root, e.g. `[README.md]`. Dotfiles and the sidecar are always allowed. |
+| `locale` | `'zh' \| 'en'` | `'zh'` | Language of the injected prompt text. |
 | `workplaceRoot` | `string` | auto-detected | Override the workplace root. Leave empty for auto-detection. |
+| `verbose` | `boolean` | `false` | Log directory renames. |
 
 ## Directory Naming
 
-### `semantic` strategy (default)
+### `datetime` strategy (default)
 
-Extracts English keywords from the session title. Falls back to timestamp when no English keywords are found.
+The folder is named after the **moment the conversation started**, to the
+second: `YYYYMMDDHHmmss`, local time.
 
-- "Build a Python web scraper" → `python-web-scraper`
-- "Clean up Excel spreadsheet data" → `excel-spreadsheet-data`
+- session started 2026-11-30 14:54:30 → `20261130145430/`
+
+Properties:
+
+- stable for the whole session — nothing is renamed later, so paths you saw
+  earlier keep working;
+- no slug, no transliteration, no path fragment, no random hash;
+- sorts chronologically in any file manager;
+- if two conversations start inside the same second (a script opening several
+  sessions), the second gets `-2`, the third `-3`, and so on.
+
+### `semantic` strategy
+
+Opt-in. Builds a readable slug from the first user message and renames the
+timestamp folder once that message arrives.
+
+- "Build a Python web scraper for product data" → `build-python-scraper-product`
+- 中文消息优先取中文关键词（`namingScript: zh`），英文消息取英文词
 
 ### `timestamp` strategy
 
-Always uses `YYYY-MM-DD-hash6` format:
-
-- `2026-11-28-a1b2c3`
-
-> **TODO**: Chinese pinyin transliteration. Currently Chinese-only titles degrade to timestamp naming. A future version may transliterate keywords to pinyin.
+`YYYY-MM-DD-hash6`, stable, e.g. `2026-11-28-a1b2c3`.
 
 ## Category Subdirectories
 
@@ -126,11 +144,11 @@ Always uses `YYYY-MM-DD-hash6` format:
 dsh-better-workplace/
 ├── index.js              # Entry: name, inject, apply(ctx, config)
 ├── lib/
-│   ├── dir-namer.js      # Chinese-aware semantic slug + timestamp fallback
+│   ├── dir-namer.js      # datetime (default), semantic slug, timestamp hash
 │   ├── path-utils.js     # Path extraction, resolution, containment checks
 │   └── session-store.js  # Persistent SessionId → dirPath mapping (sidecar)
 ├── test/
-│   └── harness.mjs       # 26 assertions, no DSH needed: node test/harness.mjs
+│   └── harness.mjs       # 32 assertions, no DSH needed: node test/harness.mjs
 ├── locale/
 │   ├── en.json           # Plugin metadata (title, description)
 │   └── zh.json           # Chinese metadata
@@ -146,14 +164,15 @@ dsh-better-workplace/
 Session created
     │
     ▼
-session/created → generateDirName() → "2026-11-30-a3f19c" (timestamp fallback)
+session/created → generateDirName() → "20261130145430" (datetime = start time)
     │
     ▼
-mkdir workplace/2026-11-30-a3f19c/{docs,src,data,assets,tmp}/
+mkdir workplace/20261130145430/{docs,src,data,assets,tmp}/
     │
     ▼
-first user message → session/event(user/message) → rename to semantic slug
-    │  "帮我用 python 写个网页爬虫" → "python-web-scraper-scrape"
+(namingStrategy: semantic only) first user message → rename once to a slug
+    │  "帮我用 python 写个网页爬虫" → "python-web-scraper"
+    │  datetime directories are final and never renamed
     │
     ▼
 every prompt assembly → systemPrompt.context() names THIS session's directory
@@ -174,7 +193,10 @@ version, not a decision), so the prompt rules cover `echo x > file` instead.
 
 1. **Session cwd is immutable.** DSH's `SessionHeader.cwd` is set at creation and cannot change. This plugin does NOT change cwd — it uses soft isolation (prompt + guards). Shell tools (`ops_bash`, `pwsh`) still default to the workplace root; the prompt rules guide the model to `cd` into the session directory.
 
-2. **Chinese title → pinyin not implemented.** Chinese-only session titles produce timestamp-named directories. See TODO in `lib/dir-namer.js`.
+2. **A directory name is fixed at creation.** With the default `datetime`
+   strategy the folder is the second the conversation started; nothing renames
+   it later, so a path you saw at any point still works. `semantic` mode is the
+   only one that renames, and only once, when the first message arrives.
 
 3. **No cross-session file sharing.** Sessions cannot write into each other's directories. Pre-existing directories in the root (a checkout, a notes folder) stay writable — only the shallow root surface and sibling session directories are policed.
 
