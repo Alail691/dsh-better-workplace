@@ -376,6 +376,17 @@ Shell 重定向**不会**被拦截：这一版 DSH 在文件系统层没有否�
 - 不 import 任何 `@deepseek-ai/*` 运行时包：宿主侧只用注入的 `tools` 与 `systemPrompt`，加上可选的 `ctx.get('workingDirectory')` 和一条 `ctx.inject(['webServer'], …)` 子 fiber 提供映射路由；浏览器侧只碰 `slots` 与外壳提供的全局 `__ModuleLoader__` / `react`
 - `engines.node >= 22`（ESM、`import.meta.dirname`）
 
+## 收录声明
+
+本项目授权 DSH Plugin（https://dsh-plugin.org/）收录本仓库，并在该站展示插件信息。
+
+- 插件包名：`dsh-better-workplace`，已发布到 npm（`npm view dsh-better-workplace version` 可查）
+- 一键安装：`dsh plugin --profile web add dsh-better-workplace`
+- 源码安装：`dsh plugin --profile web add github:Alail691/dsh-better-workplace`
+- 插件导出 `apply(ctx)`，仓库根目录带 `package.json`，符合 DeepSeek Harness Plugin 规范
+
+本插件由社区独立维护，与 DeepSeek AI 无隶属关系，不代表官方。
+
 ## 许可证
 
 [MIT](LICENSE) © 2026 Alail691

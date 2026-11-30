@@ -1,5 +1,11 @@
 # 更新记录
 
+## 1.4.4
+
+- 两份 README 新增「收录声明」章节：授权 DSH Plugin（https://dsh-plugin.org/）收录本仓库并展示插件信息，同时列出 npm 一键安装与源码安装命令。
+- 仓库已加 GitHub topic `dsh-plugin`，满足插件市场自动扫描要求。
+- `package.json` 补充 `keywords`，便于插件市场与 npm 检索。
+
 ## 1.4.3
 
 - 包已发布到 npm：`npm view dsh-better-workplace version` 可查到；`dsh plugin add dsh-better-workplace`、DSH 面板里的「添加插件」输入裸包名都能直接装，不再需要 `github:` 前缀。

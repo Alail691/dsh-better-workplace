@@ -422,6 +422,19 @@ Two details worth keeping in mind when extending this plugin:
   global `__ModuleLoader__` / `react` provided by the shell.
 - `engines.node >= 22` (ESM, `import.meta.dirname`)
 
+## Listing statement
+
+This project authorises [DSH Plugin](https://dsh-plugin.org/) to list this repository and display the plugin's information on that site.
+
+本项目授权 DSH Plugin（https://dsh-plugin.org/）收录本仓库，并在该站展示插件信息。
+
+- Package name: `dsh-better-workplace`, published to npm
+- One-step install: `dsh plugin --profile web add dsh-better-workplace`
+- From source: `dsh plugin --profile web add github:Alail691/dsh-better-workplace`
+- The plugin exports `apply(ctx)` and the repository root carries a `package.json`, as the DeepSeek Harness Plugin convention requires
+
+This plugin is maintained independently by the community. It is not affiliated with, endorsed by, or connected to DeepSeek AI.
+
 ## License
 
 [MIT](LICENSE) © 2026 Alail691
