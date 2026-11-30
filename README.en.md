@@ -92,7 +92,7 @@ this DSH build exposes no veto hook on the filesystem itself.
 The hover card's own stamp is a relative distance ("3 分钟前") built from the
 client's session summary, which carries no creation time. The absolute instant
 therefore travels from the host: `/better-workplace/api/sessions` publishes
-`sessionId → { dir, at }`, where `at` is the session's `header.createdAt`, and
+`sessionId → { name, at }`, where `name` is the folder's own name — never the absolute path — and `at` is the session's `header.createdAt`, and
 the browser half renders `at` as `YYYY-MM-DD HH:mm:ss`. The folder name alone is
 not enough — a `semantic` directory carries no digits at all — so the instant is
 published alongside it instead of being re-parsed from it. Three sources feed
@@ -310,7 +310,7 @@ dsh-better-workplace/
 │   ├── session-store.js  # Persistent SessionId → dirPath mapping (sidecar)
 │   └── client.js         # Browser half: session hover card stamp (web bundle)
 ├── test/
-│   ├── harness.mjs       # 58 assertions, no DSH needed: node test/harness.mjs
+│   ├── harness.mjs       # 64 assertions, no DSH needed: node test/harness.mjs
 │   └── client.mjs        # 41 assertions on the bundle, no browser: node test/client.mjs
 ├── locale/
 │   ├── en.json           # Plugin metadata (title, description)
@@ -319,10 +319,12 @@ dsh-better-workplace/
 │   ├── zh/               # Chinese illustrations (README.md)
 │   ├── en/               # English illustrations (this file)
 │   ├── render.py         # renders all six (zh/en × 3)
-│   └── check.py          # overlap and edge audit
+│   ├── check.py          # overlap and edge audit
+│   └── verify_glyphs.py  # per-glyph missing-glyph audit (.notdef boxes)
 ├── cordis.patch.yml      # Plugin registration with default config
 ├── package.json          # DSH bundle + dsh.client declarations
 ├── icon.svg              # Plugin icon
+├── SECURITY.md           # Threat model and disclosure channel
 ├── CHANGELOG.md          # Release notes
 ├── LICENSE               # MIT licence
 ├── README.md             # Simplified Chinese (default, GitHub landing page)
@@ -391,7 +393,7 @@ version, not a decision), so the prompt rules cover `echo x > file` instead.
 
 5. **Only the root surface is policed.** Writes are blocked when they land directly in the workplace root (`workplace/output.csv`) or inside another session's directory. Anything nested deeper in a pre-existing project folder passes through, so keeping a repo in the workspace keeps working. Writes outside the workplace root are never touched.
 
-6. **The hover stamp degrades without an HTTP host.** The absolute time comes from the host over `/better-workplace/api/sessions` as `{ dir, at }`. The route is registered from a `ctx.inject(['webServer'], …)` child fiber — not from this plugin's own `inject`, which would take the guard down on a carrier without HTTP, and not with a `ctx.get('webServer')` probe, which returns `undefined` at apply time because the service materializes later. A host with no `webServer` keeps the guard and the prompt context and registers no route; the card then falls back to the session's `updatedAt`, which is the last activity, not the creation instant.
+6. **The hover stamp degrades without an HTTP host.** The absolute time comes from the host over `/better-workplace/api/sessions` as `{ name, at }` — the folder's own name only, never the absolute path. The route is registered from a `ctx.inject(['webServer'], …)` child fiber — not from this plugin's own `inject`, which would take the guard down on a carrier without HTTP, and not with a `ctx.get('webServer')` probe, which returns `undefined` at apply time because the service materializes later. A host with no `webServer` keeps the guard and the prompt context and registers no route; the card then falls back to the session's `updatedAt`, which is the last activity, not the creation instant.
 
 7. **The hover stamp matches on generated class substrings.** DSH emits CSS-module names with a hash prefix (`wnFoaW_hoverTime`), so the replacement line is scoped with `[class*="hoverTime"]` plus `:has([class*="hoverStatus"])` / `:has([class*="hoverArchived"])` to leave the Workspace card untouched. A future DSH release that renames those classes drops the stamp back to the native relative wording instead of breaking the sidebar.
 
@@ -399,6 +401,16 @@ version, not a decision), so the prompt rules cover `echo x > file` instead.
 
 9. **Folder recycling only ever removes empty folders.** A folder is deleted only when it holds nothing but empty category directories — the shell an unused draft leaves behind. One real file anywhere inside it, at any depth, protects the whole folder. Nothing else is ever deleted.
 10. **A blank conversation shows the time you hover it, not a stored time.** DSH keeps one blank session alive and reuses it until you send a prompt, so the session has no meaningful timestamp of its own — its `updatedAt` is the moment that window was first opened, however long ago. The card is therefore stamped with the current instant until the first message arrives; from then on it shows the folder's exact instant, and both agree with the folder name character for character.
+
+## Security
+
+- **Not a sandbox.** The tool guard inspects write-tool arguments only; it cannot see `ops_bash` / `pwsh` redirection or scripts. DSH's own file policy is the isolation boundary — rely on that.
+- **Only the plugin's own empty scaffolding is ever deleted.** Removal requires the folder's parent to be a workplace root this process mounted *and* its contents to be nothing but the empty category folders the plugin created. A folder you added, or an empty folder of your own, keeps the directory alive.
+- **Suspicious rows in the map file are dropped.** A row naming a directory outside the workplace is neither deleted nor broadcast — it is simply removed from the map.
+- **The read-only route discloses no disk layout.** It answers with the folder name and the instant, never the absolute path, under `cache-control: no-store`.
+- **Zero runtime dependencies**, no `postinstall`; npm releases carry provenance, CI actions are pinned by commit SHA, and the full test suite runs before anything is packed.
+
+The complete threat model, the private reporting channel and how to switch the plugin off are in [SECURITY.md](SECURITY.md).
 
 ## DSH API Signatures Used
 
@@ -462,3 +474,5 @@ This plugin is maintained independently by the community. It is not affiliated w
 Free to use, modify, and redistribute, including commercially, as long as the
 copyright and permission notice above stay in all copies. Provided as is,
 without warranty of any kind.
+
+

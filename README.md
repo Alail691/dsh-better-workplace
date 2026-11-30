@@ -274,7 +274,7 @@ dsh-better-workplace/
 │   ├── session-store.js  # 会话 ID → 目录 的持久映射（sidecar）
 │   └── client.js         # 浏览器侧：会话 hover 卡片时间（web bundle）
 ├── test/
-│   ├── harness.mjs       # 58 条断言，不需要 DSH：node test/harness.mjs
+│   ├── harness.mjs       # 64 条断言，不需要 DSH：node test/harness.mjs
 │   └── client.mjs        # 41 条断言，不需要浏览器：node test/client.mjs
 ├── locale/
 │   ├── en.json           # 插件元数据（标题、描述）
@@ -283,10 +283,12 @@ dsh-better-workplace/
 │   ├── zh/               # 中文插图（README.md 使用）
 │   ├── en/               # 英文插图（README.en.md 使用）
 │   ├── render.py         # 生成六张图（zh/en × 3）
-│   └── check.py          # 检测文字重叠与贴边
+│   ├── check.py          # 检测文字重叠与贴边
+│   └── verify_glyphs.py  # 逐字形检查缺字（.notdef 方框）
 ├── cordis.patch.yml      # 插件注册与默认配置
 ├── package.json          # dsh.bundle + dsh.client 声明
 ├── icon.svg              # 插件图标
+├── SECURITY.md           # 威胁模型与漏洞报告渠道
 ├── CHANGELOG.md          # 版本记录
 ├── LICENSE               # MIT 许可证
 ├── README.md             # 简体中文（默认，GitHub 首页显示）
@@ -349,7 +351,7 @@ Shell 重定向**不会**被拦截：这一版 DSH 在文件系统层没有否�
 
 5. **只管根部表面。** 落点直接在根（`workplace/output.csv`）或在别的会话目录内时才拦。嵌在既有项目目录深处的写入一律放行，所以在工作区里放一个 git 仓库照样能用。工作区根之外的写入完全不碰。
 
-6. **没有 HTTP 宿主时，卡片时间会退化。** 绝对时刻经 `/better-workplace/api/sessions` 以 `{ dir, at }` 形式下发。路由注册在 `ctx.inject(['webServer'], …)` 的子 fiber 里——不是本插件自己的 `inject`（那会让没有 HTTP 的载体整个插件不激活），也不是 `ctx.get('webServer')` 探测（apply 阶段服务还没装配，只会拿到 `undefined`）。没有 `webServer` 的宿主仍然保留守卫与提示上下文，只是不注册路由，卡片退回到会话的 `updatedAt`——那是最后活动时间，不是创建时刻。
+6. **没有 HTTP 宿主时，卡片时间会退化。** 绝对时刻经 `/better-workplace/api/sessions` 以 `{ name, at }` 形式下发（只有目录名，没有绝对路径）。路由注册在 `ctx.inject(['webServer'], …)` 的子 fiber 里——不是本插件自己的 `inject`（那会让没有 HTTP 的载体整个插件不激活），也不是 `ctx.get('webServer')` 探测（apply 阶段服务还没装配，只会拿到 `undefined`）。没有 `webServer` 的宿主仍然保留守卫与提示上下文，只是不注册路由，卡片退回到会话的 `updatedAt`——那是最后活动时间，不是创建时刻。
 
 7. **卡片时间依赖生成的类名子串。** DSH 输出的 CSS module 类名带哈希前缀（`wnFoaW_hoverTime`），所以替换行用 `[class*="hoverTime"]` 加 `:has([class*="hoverStatus"])` / `:has([class*="hoverArchived"])` 来限定作用域，从而不碰 Workspace 卡片。将来 DSH 若改了这些类名，卡片会退回原生的相对时间，而不会把侧栏弄坏。
 
@@ -358,6 +360,16 @@ Shell 重定向**不会**被拦截：这一版 DSH 在文件系统层没有否�
 9. **回收只删空目录。** 只有当文件夹里除了空的分类子目录什么都没有时才删除——那正是未使用的草稿留下的空壳。里面任意深度只要有一个真实文件，整个文件夹就被保住。别的东西从不删除。
 
 10. **空白对话显示的是「读取这一刻」，不是存储的时间。** DSH 会保留一个空白会话并反复复用，直到你发出提示，所以它本身没有有意义的时间戳——它的 `updatedAt` 是那个窗口**第一次**打开的时刻，可能是很久以前。因此在第一条消息到达之前，卡片盖的是当前时刻；此后显示文件夹的确切时刻，两者与目录名逐字符一致。
+
+## 安全
+
+- **不是沙箱。** 工具守卫只拦写入类工具的参数，拦不住 `ops_bash` / `pwsh` 里的重定向与脚本。真正的隔离边界是 DSH 自己的文件策略，请依赖它。
+- **只删自己建的空壳。** 删除需要同时满足：父目录是本进程挂载过的工作区根，且内容只有插件建的空分类子目录。你手工加的文件夹、空文件夹都会让它放弃删除。
+- **映射文件里的异常行被丢弃。** 指向工作区之外的目录不会被删、也不会被广播，只是从映射里移除。
+- **只读路由不泄露磁盘布局。** 返回目录名与时刻，不含绝对路径，`cache-control: no-store`。
+- **零运行时依赖**，没有 `postinstall`；npm 发布带 provenance，CI 动作按 commit SHA 固定，发布前跑完整测试。
+
+完整的威胁模型、报告渠道与关闭方法见 [SECURITY.md](SECURITY.md)。
 
 ## 用到的 DSH API 签名
 
@@ -414,3 +426,4 @@ This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repos
 [MIT](LICENSE) © 2026 Alail691
 
 你可以自由使用、修改、分发本插件，包括商业用途，只需在各副本中保留上述版权声明与许可声明。软件按「原样」提供，不附带任何担保。
+

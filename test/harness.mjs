@@ -634,10 +634,17 @@ async function main() {
       await mount.emit('session/event', hoverSession, userMessageEvent(hoverSession, 'show me the time', began));
       const answered = await mount.fetchRoute('/better-workplace/api/sessions');
       const row = answered.body?.sessions?.['sess-hover'];
-      const dir = row?.dir;
+      const name = row?.name;
       check('route answers 200', answered.status === 200, String(answered.status));
-      check('route reports the session folder', typeof dir === 'string' && dir.startsWith(root), dir);
-      check('route folder name is the datetime form', dir?.split(/[\\/]/).pop() === '20260304050607', dir?.split(/[\\/]/).pop());
+      check('route reports the session folder', typeof name === 'string' && name.length > 0, name);
+      check('route folder name is the datetime form', name === '20260304050607', name);
+      // The answer crosses an HTTP surface, so it must not carry the directory
+      // the folder lives in — that path is the user's own disk layout.
+      check(
+        'route does not disclose the absolute path',
+        !JSON.stringify(answered.body).includes(root),
+        JSON.stringify(answered.body).slice(0, 120),
+      );
       // The instant travels with the path: a semantic name has no digits, so the
       // client cannot recover the time from the folder name alone.
       check('route publishes the creation instant', row?.at === began, String(row?.at));
@@ -656,8 +663,8 @@ async function main() {
       check('semantic folder keeps its instant', semanticRow?.at === semanticStart, String(semanticRow?.at));
       check(
         'semantic folder name is the slug, not digits',
-        !/^\d{14}$/.test(semanticRow?.dir?.split(/[\\/]/).pop() ?? ''),
-        semanticRow?.dir?.split(/[\\/]/).pop(),
+        !/^\d{14}$/.test(semanticRow?.name ?? ''),
+        semanticRow?.name,
       );
 
       // ── Case 8c: a row written by an older version recovers its instant ──
@@ -703,6 +710,79 @@ async function main() {
       plugin.apply(noServer.ctx, { workplaceRoot: root, guardEnabled: true });
       check('mounts without a webServer', noServer.guard({ name: 'write', arguments: { file_path: join(root, 'stray.txt') } }) !== undefined);
       check('registers no route without a webServer', noServer.routes.length === 0, String(noServer.routes.length));
+
+      // ── Case 9: deletion and disclosure are both fenced ─────────────
+      // The plugin removes folders, writes a sidecar, and answers one HTTP
+      // route. Each of those is bounded so a hostile first message, a hand
+      // edited sidecar, or an unrelated client cannot reach past the workplace.
+
+      // 9a: a message engineered to look like a path never becomes one.
+      const hostileRoot = join(sandbox, 'case9a');
+      await mkdir(hostileRoot, { recursive: true });
+      const hostileMount = makeContext(hostileRoot);
+      plugin.apply(hostileMount.ctx, { workplaceRoot: hostileRoot, namingStrategy: 'semantic', namingScript: 'en' });
+      const hostileAt = new Date(2026, 2, 4, 10, 0, 0).getTime();
+      const hostileSession = makeSession('sess-hostile', { cwd: hostileRoot, createdAt: hostileAt });
+      await hostileMount.emit('session/created', hostileSession);
+      await hostileMount.emit(
+        'session/event',
+        hostileSession,
+        userMessageEvent(hostileSession, '..\\..\\windows\\system32 and .. / .. /', hostileAt),
+      );
+      const hostileAnswer = await hostileMount.fetchRoute('/better-workplace/api/sessions');
+      const hostileName = hostileAnswer.body?.sessions?.['sess-hostile']?.name;
+      // Whatever survives that message must be a plain folder name: no separator,
+      // no parent hop, no drive letter.
+      check(
+        'a path-like message never becomes a path',
+        typeof hostileName === 'string' && hostileName.length > 0 && !/[\\/:*?"<>|]/.test(hostileName),
+        hostileName,
+      );
+
+      // 9b: a Windows device name is not a directory either.
+      const deviceSession = makeSession('sess-device', { cwd: hostileRoot, createdAt: hostileAt });
+      await hostileMount.emit('session/created', deviceSession);
+      await hostileMount.emit('session/event', deviceSession, userMessageEvent(deviceSession, 'con', hostileAt));
+      const deviceAnswer = await hostileMount.fetchRoute('/better-workplace/api/sessions');
+      const deviceName = deviceAnswer.body?.sessions?.['sess-device']?.name;
+      check('a reserved device name falls back to the datetime form', /^\d{14}(-\d+)?$/.test(deviceName ?? ''), deviceName);
+
+      // 9c: an empty folder the user made by hand is not scaffolding, so the
+      // directory that holds it survives.
+      const keepRoot = join(sandbox, 'case9c');
+      const keepDir = join(keepRoot, '20260101000000');
+      await mkdir(join(keepDir, 'notes-i-made'), { recursive: true });
+      await writeFile(join(keepRoot, '.dsh-better-workplace.json'), JSON.stringify({ 'sess-keep2': { dir: keepDir, auto: true } }), 'utf-8');
+      const keepMount = makeContext(keepRoot);
+      plugin.apply(keepMount.ctx, { workplaceRoot: keepRoot });
+      await keepMount.emit('session/created', makeSession('sess-keep2', { cwd: keepRoot, spoken: 0 }));
+      await new Promise((r) => setTimeout(r, 120));
+      const keepAlive = await stat(keepDir).then(() => true).catch(() => false);
+      check('a folder the user extended is never recycled', keepAlive === true, String(keepAlive));
+
+      // 9d: a sidecar row pointing outside every known root is dropped, not
+      // deleted — the plugin removes only what it created.
+      const outsideTarget = join(sandbox, 'outside-empty');
+      await mkdir(outsideTarget, { recursive: true });
+      const strayRoot = join(sandbox, 'case9d');
+      await mkdir(strayRoot, { recursive: true });
+      await writeFile(
+        join(strayRoot, '.dsh-better-workplace.json'),
+        JSON.stringify({ 'sess-stray': { dir: outsideTarget, auto: true } }),
+        'utf-8',
+      );
+      const strayMount = makeContext(strayRoot);
+      plugin.apply(strayMount.ctx, { workplaceRoot: strayRoot });
+      const strayAnswer = await strayMount.fetchRoute('/better-workplace/api/sessions');
+      const strayAlive = await stat(outsideTarget).then(() => true).catch(() => false);
+      check('a row outside the workplace is dropped', strayAnswer.body?.sessions?.['sess-stray'] === undefined);
+      check('a directory the plugin did not create is never removed', strayAlive === true, String(strayAlive));
+
+      // 9e: the sidecar is owner-only where the platform has modes.
+      if (process.platform !== 'win32') {
+        const mode = (await stat(join(strayRoot, '.dsh-better-workplace.json'))).mode & 0o777;
+        check('the sidecar is owner-only', mode === 0o600, mode.toString(8));
+      }
     }
   } finally {
     await rm(sandbox, { recursive: true, force: true }).catch(() => {});

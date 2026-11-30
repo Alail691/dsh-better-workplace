@@ -1,5 +1,19 @@
 # 更新记录
 
+## 1.5.0
+
+面向插件市场上架的安全加固。行为变化只有一处（路由不再返回绝对路径），其余都是把「能删什么、能说什么、能装什么包」收紧。
+
+- **路由不再泄露磁盘布局。** `/better-workplace/api/sessions` 原来返回 `{ dir: 绝对路径, at }`，任何能访问本地 HTTP 服务的客户端都能读到工作区的完整路径与账户名。现在只返回 `{ name: 目录名, at }`；客户端仍兼容旧的 `dir` 字段。
+- **删除操作加了两道锁。** 原先只要目录是空树就回收。现在必须同时满足：父目录是本进程真正挂载过的工作区根（`isUnderMountedRoot`），且内容只有插件创建的空分类子目录（`isOnlyScaffold`）。手工编辑过的 sidecar、从别的机器拷来的映射、或用户自己建的空文件夹，都不会再导致误删。
+- **异常的映射行直接丢弃。** 指向工作区之外的目录不会被删、也不会再出现在路由响应里，避免路由被用作探测任意路径是否存在的工具。
+- **首条消息构造不出危险目录名。** `clampSlug` 现在拒绝 `..`、结尾点号与空白，以及 Windows 保留设备名（`con`/`nul`/`aux`/`com1`…），这类输入一律回落到 `YYYYMMDDHHmmss`，不再可能让 `mkdir` 抛 EPERM 把会话卡死。
+- **sidecar 以 `0600` 写入**（有 POSIX 权限位时生效）：它是「会话 → 目录」的磁盘布局说明，不该让同机其它账户随便读。
+- 新增 `SECURITY.md`：威胁模型、明确写出「工具守卫不是沙箱」、私有报告渠道、关闭与卸载方法。
+- 两份 README 增加「安全」章节；架构树补 `SECURITY.md` 与 `verify_glyphs.py`；断言数更新为 64（宿主）+ 41（客户端契约）。
+- CI 加固：`actions/checkout`、`setup-node`、`upload-artifact`、`download-artifact` 全部改为按 commit SHA 固定（该流水线持有 `contents: write` 与 `id-token: write`，标签被移动等于投毒）；打包前新增 `npm test`。
+- 发布包瘦身：`files` 从整个 `assets/` 收窄为 `assets/{zh,en}/*.png`，开发脚本与测试不再进包；补上 `SECURITY.md` 与 `LICENSE`。
+
 ## 1.4.6
 
 - 安装文档修正：`--profile` 后面原来写 `web`，桌面版实际启动的是 `desktop`。名字对不上时 DSH 会新建一个 profile，插件装进新 profile，正在用的界面看不到——这是「装了没反应」最常见的原因。两份 README 都改成 `desktop` 并说明怎么查看本机 profile。

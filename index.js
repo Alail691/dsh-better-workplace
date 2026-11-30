@@ -52,7 +52,7 @@
  */
 
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, basename, resolve } from 'node:path';
 import { mkdir, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import { generateDirName, slugify } from './lib/dir-namer.js';
 import {
@@ -201,6 +201,10 @@ export function apply(ctx, rawConfig) {
    */
   function sidecarFor(root) {
     const key = normalizePath(root);
+    // Remember the root: the store refuses to delete or publish anything that
+    // does not sit directly inside a workplace this process actually serves,
+    // and `apply()` runs once per instance while the map is shared.
+    store.registerRoot(root);
     const known = sidecars.get(key);
     if (known) return known;
     const file = join(root, SIDECAR);
@@ -383,6 +387,38 @@ export function apply(ctx, rawConfig) {
   }
 
   /**
+   * Whether a directory holds nothing but the category folders we created.
+   *
+   * Stricter than "empty tree": every entry has to be a category directory and
+   * itself empty. An empty folder the user made by hand therefore keeps the
+   * directory alive — deletion stays limited to the scaffolding we know we
+   * wrote, never to arbitrary empty directories.
+   *
+   * @param {string} dir
+   * @returns {Promise<boolean>}
+   */
+  async function isOnlyScaffold(dir) {
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) return false;
+      if (!categories.includes(entry.name)) return false;
+      let inner;
+      try {
+        inner = await readdir(join(dir, entry.name));
+      } catch {
+        return false;
+      }
+      if (inner.length > 0) return false;
+    }
+    return true;
+  }
+
+  /**
    * Decide whether an arriving session gets a directory right away.
    *
    * Three cases: a conversation that already has history (restored, reopened)
@@ -435,11 +471,18 @@ export function apply(ctx, rawConfig) {
   async function recycleEmpty(sessionId) {
     const entry = store.get(sessionId);
     if (!entry) return false;
+    // Only a folder we allocated, directly under a root we resolved, may be
+    // removed. A sidecar edited by hand, or carried over from another machine,
+    // cannot point this at an unrelated directory.
+    if (!store.isUnderMountedRoot(entry.dir)) {
+      store.remove(sessionId);
+      return false;
+    }
     const alive = await stat(entry.dir)
       .then((info) => info.isDirectory())
       .catch(() => false);
     // Anything a user could have written lives in here; leave it alone.
-    if (alive && !(await isEmptyTree(entry.dir))) return false;
+    if (alive && !(await isOnlyScaffold(entry.dir))) return false;
     if (alive) await rm(entry.dir, { recursive: true, force: true }).catch(() => {});
     store.remove(sessionId);
     scheduleSave(dirname(entry.dir));
@@ -831,11 +874,29 @@ export function apply(ctx, rawConfig) {
       path: SESSION_ROUTE,
       handler: async (request, response) => {
         try {
-          /** @type {Record<string, { dir: string, at: number | null }>} */
+          /**
+           * Folder name, never the absolute path.
+           *
+           * This route answers over plain HTTP to anything that can reach the
+           * local web surface, so it discloses the minimum the hover card
+           * needs: the folder's own name and the instant. The parent directory
+           * — a user's disk layout, their account name, their project tree —
+           * stays on the host side.
+           *
+           * @type {Record<string, { name: string, at: number | null }>}
+           */
           const sessions = {};
           /** @type {Set<string>} sidecars that gained an instant */
           const touched = new Set();
           for (const [id, entry] of store.allEntries()) {
+            // A row naming a directory outside every root this process serves
+            // came from a hand-edited sidecar or a workspace that moved. Drop it
+            // here as well, so the route cannot be used to probe for the
+            // existence of arbitrary paths on disk.
+            if (!store.isUnderMountedRoot(entry.dir)) {
+              store.remove(id);
+              continue;
+            }
             // A row can outlive the folder it names (manual cleanup, a
             // workspace moved between disks). An empty folder is NOT a signal on
             // its own: a folder allocated seconds ago is empty by definition.
@@ -854,7 +915,7 @@ export function apply(ctx, rawConfig) {
               // still being there.
               touched.add(dirname(entry.dir));
             }
-            sessions[id] = { dir: entry.dir, at: at ?? null };
+            sessions[id] = { name: basename(entry.dir), at: at ?? null };
           }
           for (const root of touched) scheduleSave(root);
           const body = JSON.stringify({ sessions });
@@ -957,3 +1018,4 @@ function info_(ctx, line) {
   } catch {}
   try { console.log(`[better-workplace] ${line}`); } catch {}
 }
+

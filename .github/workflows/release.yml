@@ -16,9 +16,12 @@ jobs:
     outputs:
       name: ${{ steps.pack.outputs.name }}
     steps:
-      - uses: actions/checkout@v4
+      # Every action below is pinned by commit SHA, not by tag: this workflow
+      # holds `contents: write` and `id-token: write`, so a moved tag would be a
+      # direct path to publishing code nobody reviewed.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
 
@@ -33,6 +36,11 @@ jobs:
 
       - name: Syntax check every source file
         run: npm run check
+
+      # A published package has to pass its own tests: the release runs them
+      # before anything is packed, so a tag can never ship a broken build.
+      - name: Run the test suite
+        run: npm test
 
       - name: Pack the npm artifact
         id: pack
@@ -73,7 +81,7 @@ jobs:
           ls dsh-better-workplace-*.zip >/dev/null || { echo "the source archive is missing"; exit 1; }
           test -f SHA256SUMS || { echo "the checksum file is missing"; exit 1; }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-assets
           path: |
@@ -89,9 +97,9 @@ jobs:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: release-assets
           path: assets
@@ -151,9 +159,9 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
           registry-url: 'https://registry.npmjs.org'
@@ -187,3 +195,4 @@ jobs:
             exit 1
           fi
           note "published dsh-better-workplace@$VERSION"
+
