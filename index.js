@@ -52,7 +52,7 @@
  */
 
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { mkdir, readFile, rename, stat } from 'node:fs/promises';
 import { generateDirName, slugify } from './lib/dir-namer.js';
 import {
@@ -665,11 +665,20 @@ export function apply(ctx, rawConfig) {
         try {
           /** @type {Record<string, { dir: string, at: number | null }>} */
           const sessions = {};
+          /** @type {Set<string>} sidecars that gained an instant */
+          const touched = new Set();
           for (const [id, entry] of store.allEntries()) {
             const at = entry.at ?? await persistedCreatedAt(id);
-            if (at !== undefined && at !== null && entry.at !== at) store.stamp(id, at);
+            if (at !== undefined && at !== null && entry.at !== at) {
+              store.stamp(id, at);
+              // Persist what was recovered: the next request is then
+              // memory-only, and a restart does not depend on the cache file
+              // still being there.
+              touched.add(dirname(entry.dir));
+            }
             sessions[id] = { dir: entry.dir, at: at ?? null };
           }
+          for (const root of touched) scheduleSave(root);
           const body = JSON.stringify({ sessions });
           response.writeHead(200, {
             'content-type': 'application/json; charset=utf-8',

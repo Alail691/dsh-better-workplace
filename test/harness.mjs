@@ -509,6 +509,12 @@ async function main() {
       const legacyRow = legacyAnswer.body?.sessions?.['sess-legacy'];
       check('a legacy row recovers its instant from the DSH cache', legacyRow?.at === legacyAt, String(legacyRow?.at));
 
+      // The recovered instant is written back, so a restart no longer depends
+      // on the projection cache still holding that row.
+      await new Promise((r) => setTimeout(r, 1700));
+      const legacySidecar = JSON.parse(await readFile(join(legacyRoot, '.dsh-better-workplace.json'), 'utf-8'));
+      check('the recovered instant is persisted', legacySidecar['sess-legacy']?.at === legacyAt, String(legacySidecar['sess-legacy']?.at));
+
       // A host without an HTTP surface must still mount: the route is probed,
       // never injected, so a missing webServer leaves the guard intact.
       const noServer = makeContext(root, { webServer: false });
