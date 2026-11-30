@@ -432,6 +432,11 @@ This project authorises [DSH Plugin](https://dsh-plugin.org/) to list this repos
 - One-step install: `dsh plugin --profile web add dsh-better-workplace`
 - From source: `dsh plugin --profile web add github:Alail691/dsh-better-workplace`
 - The plugin exports `apply(ctx)` and the repository root carries a `package.json`, as the DeepSeek Harness Plugin convention requires
+- Category: **Sessions & Messages** — it changes where each conversation puts its own files
+- One-line value: after installing, every chat writes into its own `YYYYMMDDHHmmss/` folder and the workspace root stops collecting loose files
+- Permissions and external services: it only reads and writes the local session directories — **no network calls, no uploads, no telemetry**; it contributes one prompt context, one write guard, one read-only local route and one cell in the sidebar hover card
+- Compatibility: DSH 0.2.x, Node ≥ 22, with no third-party runtime dependencies
+- Screenshots: the workspace comparison, hover card and lifecycle images above
 
 This plugin is maintained independently by the community. It is not affiliated with, endorsed by, or connected to DeepSeek AI.
 

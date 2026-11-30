@@ -384,6 +384,11 @@ Shell 重定向**不会**被拦截：这一版 DSH 在文件系统层没有否�
 - 一键安装：`dsh plugin --profile web add dsh-better-workplace`
 - 源码安装：`dsh plugin --profile web add github:Alail691/dsh-better-workplace`
 - 插件导出 `apply(ctx)`，仓库根目录带 `package.json`，符合 DeepSeek Harness Plugin 规范
+- 分类：**Sessions & Messages（会话与消息）** —— 它改变的是每个会话把自己的文件放在哪里
+- 一句话价值：装完之后，每个对话的产出自动落在自己的 `YYYYMMDDHHmmss/` 目录里，工作区根目录不再堆积散文件
+- 权限与外部服务：只读写本机会话目录，**不联网、不上传、不采集任何数据**；注册的是一个提示词上下文、一个写入守卫、一个只读本地路由和侧栏卡片的一个小格子
+- 兼容性：DSH 0.2.x，Node ≥ 22；不依赖任何第三方运行时依赖
+- 截图：见上文的工作区对比、hover 卡片、生命周期三张图
 
 本插件由社区独立维护，与 DeepSeek AI 无隶属关系，不代表官方。
 
