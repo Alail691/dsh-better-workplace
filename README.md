@@ -1,18 +1,18 @@
 # dsh-better-workplace
 
-> Per-session isolated workspace subdirectories for DeepSeek Harness (DSH).
-> Every chat gets its own organized folder — no more cluttered workplace root.
+> 给 DeepSeek Harness（DSH）的每个对话一个独立工作目录。
+> 每个对话都有自己的分类文件夹，工作区根目录不再是杂物堆。
 
-**English | [简体中文](README.zh.md)**
+**简体中文 | [English](README.en.md)**
 
-![Workspace layout: a cluttered root before, one timestamped folder per conversation after](assets/overview.png)
+![工作区结构对比：之前根目录堆满文件，之后每个对话一个时间戳目录](assets/zh/overview.png)
 
-## Problem
+## 问题
 
-DSH agents dump every generated file into the workplace root directory, creating a flat, unmanageable mess:
+DSH 的 agent 会把生成的文件全部丢在工作区根目录，越用越乱：
 
 ```
-workplace/                     # Before
+workplace/                     # 之前
 ├── script.py
 ├── output.csv
 ├── data.json
@@ -21,304 +21,261 @@ workplace/                     # Before
 ├── temp.log
 ├── test.py
 ├── result.txt
-└── ... (dozens more)
+└── ……还有几十个
 ```
 
-## Solution
+时间一长，你分不清哪个文件属于哪次对话，删也不能删、留也不想留。
 
-Every conversation gets one folder named after the second its first message
-arrived (`YYYYMMDDHHmmss`), and everything that conversation produces goes
-inside it, sorted by kind:
+## 解决方案
+
+每个对话得到**一个**文件夹，名字取第一条消息到达的那一秒（`YYYYMMDDHHmmss`），这次对话产生的所有东西都放在里面，并按类型分开：
 
 ```
-workplace/                          # After
-├── 20261130145430/                 # conversation started 14:54:30
-│   ├── docs/                       # reports, notes, plans
-│   ├── src/                        # code, scripts
-│   ├── data/                       # CSV, JSON, datasets
-│   ├── assets/                     # images, media
-│   └── tmp/                        # scratch, logs
+workplace/                          # 之后
+├── 20261130145430/                 # 对话开始于 14:54:30
+│   ├── docs/                       # 文档、报告、方案
+│   ├── src/                        # 代码、脚本
+│   ├── data/                       # CSV、JSON、数据集
+│   ├── assets/                     # 图片、媒体资源
+│   └── tmp/                        # 临时文件、日志
 ├── 20261130150712/
 │   ├── docs/
 │   └── src/
-└── .dsh-better-workplace.json      # SessionId → folder mapping
+└── .dsh-better-workplace.json      # 会话 ID → 目录 的映射
 ```
 
-Opening a new conversation does **not** create anything: the folder appears with
-the first message, so a window you opened by mistake and closed leaves nothing
-behind — no stray folder, and no later conversation inheriting its timestamp.
+**新建对话不会立刻建目录。** 文件夹在第一条消息到达时才出现，所以误开的窗口关掉后什么都不留下——既不会遗留空文件夹，也不会有下一个对话继承它的时间戳。
 
-Hovering that conversation in the sidebar then shows the same instant in a
-readable form — `2026-11-30 14:54:30` instead of the card's usual "3 分钟前" —
-so the card and the folder always agree.
+把鼠标移上去，侧栏卡片显示的就是同一条时刻，只是换成可读格式——`2026-11-30 14:54:30`，而不是原来的「3 分钟前」——卡片和文件夹名永远对得上。
 
-![Sidebar session card: the relative distance replaced by an absolute instant](assets/hover-card.png)
+![侧栏会话卡片：相对时间换成绝对时刻](assets/zh/hover-card.png)
 
-## How It Works
+## 工作原理
 
-Three parts: two enforce, one informs — and the browser half makes the folder
-name legible in the one place you look for a conversation's age.
+三部分：两层负责强制，一层负责告知，再加一个浏览器侧让文件夹名在你看的地方变得可读。
 
-| Layer | Mechanism | What it catches |
-|-------|-----------|-----------------|
-| 1 | `tools.guard()` | Every `write` / `edit` / `ops_write_file` / `apply_patch` call whose target lands on the bare workspace root or inside a sibling session's directory |
-| 2 | `systemPrompt.context()` | Not enforcement — it tells *this* agent, on every assembly, exactly which directory is its own and which category folder each kind of file belongs in |
-| 3 | Browser half (`lib/client.js`) | The sidebar's session hover card: the folder's `YYYYMMDDHHmmss` instant is rendered as `YYYY-MM-DD HH:mm:ss`, replacing the relative distance the card normally shows |
+| 层 | 机制 | 拦住什么 |
+|----|------|---------|
+| 1 | `tools.guard()` | 每一次 `write` / `edit` / `ops_write_file` / `apply_patch`，只要落点是工作区根目录或**别的会话**的目录，就拒绝 |
+| 2 | `systemPrompt.context()` | 不是强制，而是在每一轮装配时告诉**这个** agent：哪个目录是它的、哪类文件该进哪个分类目录 |
+| 3 | 浏览器侧（`lib/client.js`） | 侧栏会话 hover 卡片：把文件夹的 `YYYYMMDDHHmmss` 渲染成 `YYYY-MM-DD HH:mm:ss`，替换掉卡片原本显示的相对距离 |
 
-A folder lives exactly as long as a conversation does. `session/created` and
-`agent/created` only *park* a session: it is remembered as pending and told the
-folder is not there yet. The first `user/message` allocates it, and that
-event's own `time` — not `header.createdAt` — names it, so a window left open
-for an hour is not named an hour in the past. A pending session that goes away
-allocates nothing at all. If a sidecar row still points at the empty shell of a
-draft (an abandoned window, a DSH restart mid-draft), it is recycled on
-adoption, on disposal, or at the next assembly: a folder holding only empty
-category directories is deleted, while a folder with any real file in it is
-never touched.
+一个目录的寿命等于一次对话的寿命。`session/created` 和 `agent/created` 只是**挂起**会话：记为 pending，并告知模型「目录还不存在」。第一条 `user/message` 才真正分配目录，而且用的是**这个事件自带的 `time`**，不是 `header.createdAt`——所以一个开了一小时的窗口不会被命名成一小时前。挂起状态就消失的会话，一个字节都不会写进磁盘。
 
-![Folder lifecycle](assets/lifecycle.png)
+![目录生命周期](assets/zh/lifecycle.png)
 
-The guard resolves relative paths against the workplace root (the session's
-`cwd`), not against the DSH process cwd, and normalizes Windows drive-letter
-casing and separators before comparing. Shell commands are not parsed: path
-literals inside `ops_bash` / `pwsh` strings are out of reach at this layer, and
-this DSH build exposes no veto hook on the filesystem itself.
+如果 sidecar 里还留着一行指向某次草稿的空壳（被放弃的窗口、草稿期间 DSH 重启），它会在三个时机被回收：被 adopt 时、被 dispose 时、下一次装配时。判据是「只含空分类目录」——里面有任何一个真实文件，整个目录就绝不动。
 
-The hover card's own stamp is a relative distance ("3 分钟前") built from the
-client's session summary, which carries no creation time. The absolute instant
-therefore travels from the host: `/better-workplace/api/sessions` publishes
-`sessionId → { dir, at }`, where `at` is the session's `header.createdAt`, and
-the browser half renders `at` as `YYYY-MM-DD HH:mm:ss`. The folder name alone is
-not enough — a `semantic` directory carries no digits at all — so the instant is
-published alongside it instead of being re-parsed from it. Three sources feed
-`at`, in order: the sidecar row, `header.createdAt` read at assembly, and DSH's
-own `session_projcache` for a row that predates the field. The card's relative
-line is hidden for session cards only — the Workspace card has no session folder
-and keeps its wording.
+守卫把相对路径解析到**工作区根**（会话的 `cwd`），而不是 DSH 进程的 cwd，比较前会归一化 Windows 盘符大小写与分隔符。Shell 命令不会被解析：`ops_bash` / `pwsh` 字符串里的路径字面量在这个层面够不到，这一版 DSH 在文件系统层也没有提供否决钩子。
 
-A conversation you have not written in yet has no folder, and DSH reports its
-`updatedAt` as `Math.max(header.createdAt, lastPromptAt ?? 0)` — for a blank
-session that is the moment the window was *first* opened, because DSH hands the
-same blank session back until a prompt is sent. Printing it would date a
-conversation opened today in the past, so a blank session is stamped with the
-moment the card is read, which is also the instant its folder will be named
-after once the first message lands.
+hover 卡片自带的那行是相对距离（「3 分钟前」），它由客户端会话摘要算出，而摘要里没有创建时间。所以绝对时刻必须从宿主侧送过来：`/better-workplace/api/sessions` 发布 `sessionId → { dir, at }`，`at` 就是会话的 `header.createdAt`，浏览器侧把 `at` 渲染成 `YYYY-MM-DD HH:mm:ss`。光靠目录名不够——`semantic` 策略的目录名一个数字都没有——所以时刻是**随目录一起发布**的，而不是从名字里反解。`at` 有三个来源，按顺序：sidecar 行、装配时读到的 `header.createdAt`、以及早于该字段的行从 DSH 自己的 `session_projcache` 里捞。卡片那行相对时间只对会话卡片隐藏——Workspace 卡片没有会话文件夹，保持原样。
 
-## Installation
+还没写过字的对话没有文件夹，而 DSH 报的 `updatedAt` 是 `Math.max(header.createdAt, lastPromptAt ?? 0)`——对空白会话来说就是**第一次开窗**的时刻，因为在你发出提示之前 DSH 会一直把同一个空白会话递回来。照它显示，今天开的对话会被标成很久以前；所以空白会话直接盖上「读取这一刻」的时间，而那也正是第一条消息落地后文件夹会被命名的时刻。
+
+## 安装
 
 ```bash
-# From GitHub
+# 从 GitHub
 dsh plugin add Alail691/dsh-better-workplace
 
-# From local path  
+# 从本地路径
 dsh plugin add ./dsh-better-workplace
 ```
 
-Then restart DSH or reload plugins. New sessions will automatically get workspace subdirectories.
+然后重启 DSH 或重载插件。新会话会自动获得工作目录。
 
-## Configuration
+## 配置
 
-Add to your profile's `cordis.patch.yml`:
+写进 profile 的 `cordis.patch.yml`：
 
 ```yaml
 - id: better-workplace
   config:
-    guardEnabled: true          # reject writes into the workplace root
+    guardEnabled: true          # 拒绝写入工作区根目录
     namingStrategy: datetime    # datetime | semantic | timestamp
-    categoryDirs:               # Subdirectory categories
+    categoryDirs:               # 分类子目录
       - docs
       - src
       - data
       - assets
       - tmp
-    # workplaceRoot: /custom/path  # Optional: override workplace root
+    # workplaceRoot: /custom/path  # 可选：覆盖工作区根
 ```
 
-### Options
+### 选项
 
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `guardEnabled` | `boolean` | `true` | Reject file writes that land in the workplace root or in another session's directory. Set `false` for prompt-only mode. |
-| `categoryDirs` | `string[]` | `['docs','src','data','assets','tmp']` | Subdirectory categories inside each session workspace. |
-| `namingStrategy` | `'datetime' \| 'semantic' \| 'timestamp'` | `'datetime'` | `datetime`: `YYYYMMDDHHmmss` at session start; `semantic`: slug from the first user message; `timestamp`: `YYYY-MM-DD-hash6`. |
-| `namingScript` | `'auto' \| 'zh' \| 'en'` | `'auto'` | Alphabet allowed in a `semantic` name. |
-| `allowRootFiles` | `string[]` | `[]` | Filenames still allowed at the root, e.g. `[README.md]`. Dotfiles and the sidecar are always allowed. |
-| `locale` | `'zh' \| 'en'` | `'zh'` | Language of the injected prompt text. |
-| `workplaceRoot` | `string` | auto-detected | Override the workplace root. Leave empty for auto-detection. |
-| `verbose` | `boolean` | `false` | Log directory renames. |
+| 选项 | 类型 | 默认值 | 说明 |
+|------|------|--------|------|
+| `guardEnabled` | `boolean` | `true` | 拒绝落在工作区根目录或别的会话目录里的写入。设为 `false` 即只保留提示、不做拦截。 |
+| `categoryDirs` | `string[]` | `['docs','src','data','assets','tmp']` | 每个会话目录内的分类子目录。 |
+| `namingStrategy` | `'datetime' \| 'semantic' \| 'timestamp'` | `'datetime'` | `datetime`：会话开始时刻 `YYYYMMDDHHmmss`；`semantic`：取首条消息的 slug；`timestamp`：`YYYY-MM-DD-hash6`。 |
+| `namingScript` | `'auto' \| 'zh' \| 'en'` | `'auto'` | `semantic` 名字允许的字符集。 |
+| `allowRootFiles` | `string[]` | `[]` | 仍允许留在根目录的文件名，例如 `[README.md]`。点开头文件与 sidecar 始终允许。 |
+| `locale` | `'zh' \| 'en'` | `'zh'` | 注入提示文本的语言。 |
+| `workplaceRoot` | `string` | 自动探测 | 覆盖工作区根；留空即自动探测。 |
+| `verbose` | `boolean` | `false` | 打印目录改名日志。 |
 
-## Directory Naming
+## 目录命名
 
-### `datetime` strategy (default)
+### `datetime` 策略（默认）
 
-The folder is named after the **moment the conversation started**, to the
-second: `YYYYMMDDHHmmss`, local time.
+文件夹以**对话开始的时刻**命名，精确到秒：`YYYYMMDDHHmmss`，本地时间。
 
-- session started 2026-11-30 14:54:30 → `20261130145430/`
+- 会话开始于 2026-11-30 14:54:30 → `20261130145430/`
 
-Properties:
+性质：
 
-- stable for the whole session — nothing is renamed later, so paths you saw
-  earlier keep working;
-- no slug, no transliteration, no path fragment, no random hash;
-- sorts chronologically in any file manager;
-- if two conversations start inside the same second (a script opening several
-  sessions), the second gets `-2`, the third `-3`, and so on.
+- 整场会话**稳定不变**——之后不会重命名，你之前看到的路径一直有效；
+- 没有 slug、没有音译、没有路径片段、没有随机哈希；
+- 在任何文件管理器里都按时间顺序排列；
+- 同一秒内开始两个会话（脚本批量开窗）时，第二个得到 `-2`，第三个 `-3`，依次类推。
 
-### `semantic` strategy
+### `semantic` 策略（可选）
 
-Opt-in. Builds a readable slug from the first user message and renames the
-timestamp folder once that message arrives.
+从首条消息里取可读的 slug，在那条消息到达时把时间戳目录改名一次。
 
 - "Build a Python web scraper for product data" → `build-python-scraper-product`
-- 中文消息优先取中文关键词（`namingScript: zh`），英文消息取英文词
+- "帮我用 python 写个网页爬虫" → `build-python-web-scraper`（`namingScript: zh` 时优先中文关键词映射）
 
-### `timestamp` strategy
+### `timestamp` 策略
 
-`YYYY-MM-DD-hash6`, stable, e.g. `2026-11-28-a1b2c3`.
+`YYYY-MM-DD-hash6`，稳定，例如 `2026-11-28-a1b2c3`。
 
-## Category Subdirectories
+## 分类子目录
 
-| Directory | Purpose |
-|-----------|---------|
-| `docs/` | Documentation, reports, markdown, text files |
-| `src/` | Source code, scripts, executables |
-| `data/` | Datasets, CSVs, JSON, data files |
-| `assets/` | Images, media, static assets |
-| `tmp/` | Temporary files, logs, scratch work |
+| 目录 | 用途 |
+|------|------|
+| `docs/` | 文档、报告、markdown、纯文本 |
+| `src/` | 源代码、脚本、可执行产物 |
+| `data/` | 数据集、CSV、JSON、数据文件 |
+| `assets/` | 图片、音视频、静态资源 |
+| `tmp/` | 临时文件、日志、草稿 |
 
-## Architecture
+## 结构
 
 ```
 dsh-better-workplace/
-├── index.js              # Host entry: name, inject, apply(ctx, config)
+├── index.js              # 宿主入口：name / inject / apply(ctx, config)
 ├── lib/
-│   ├── dir-namer.js      # datetime (default), semantic slug, timestamp hash
-│   ├── path-utils.js     # Path extraction, resolution, containment checks
-│   ├── session-store.js  # Persistent SessionId → dirPath mapping (sidecar)
-│   └── client.js         # Browser half: session hover card stamp (web bundle)
+│   ├── dir-namer.js      # datetime（默认）、semantic slug、timestamp hash
+│   ├── path-utils.js     # 路径提取、解析、包含关系判定
+│   ├── session-store.js  # 会话 ID → 目录 的持久映射（sidecar）
+│   └── client.js         # 浏览器侧：会话 hover 卡片时间（web bundle）
 ├── test/
-│   ├── harness.mjs       # 58 assertions, no DSH needed: node test/harness.mjs
-│   └── client.mjs        # 41 assertions on the bundle, no browser: node test/client.mjs
+│   ├── harness.mjs       # 58 条断言，不需要 DSH：node test/harness.mjs
+│   └── client.mjs        # 41 条断言，不需要浏览器：node test/client.mjs
 ├── locale/
-│   ├── en.json           # Plugin metadata (title, description)
-│   └── zh.json           # Chinese metadata
-├── assets/               # README illustrations
-├── cordis.patch.yml      # Plugin registration with default config
-├── package.json          # DSH bundle + dsh.client declarations
-├── icon.svg              # Plugin icon
-├── README.md             # English
-└── README.zh.md          # 简体中文
+│   ├── en.json           # 插件元数据（标题、描述）
+│   └── zh.json           # 中文元数据
+├── assets/
+│   ├── zh/               # 中文插图（README.md 使用）
+│   ├── en/               # 英文插图（README.en.md 使用）
+│   ├── render.py         # 生成六张图（zh/en × 3）
+│   └── check.py          # 检测文字重叠与贴边
+├── cordis.patch.yml      # 插件注册与默认配置
+├── package.json          # dsh.bundle + dsh.client 声明
+├── icon.svg              # 插件图标
+├── README.md             # 简体中文（默认，GitHub 首页显示）
+└── README.en.md          # English
 ```
 
-### Flow
+### 流程
 
 ```
-New conversation opened
+新建对话
     │
     ▼
-session/created → adopt() → parked: no folder, prompt says "not created yet"
-    │  (a sidecar row pointing at an empty shell is recycled here)
+session/created → adopt() → 挂起：不建目录，提示「还没有产出目录」
+    │  （若 sidecar 有行指向空壳，在此回收）
     │
     ▼
-first user/message → its own event.time T names the folder
+第一条 user/message → 用它自带的 event.time 命名目录
     │
     ▼
-mkdir workplace/T/{docs,src,data,assets,tmp}/
+mkdir workplace/<时刻>/{docs,src,data,assets,tmp}/
     │
     ▼
-(namingStrategy: semantic only) the same message renames it once to a slug
+（仅 namingStrategy: semantic）同一条消息把它改名一次
     │  "帮我用 python 写个网页爬虫" → "python-web-scraper"
-    │  datetime folders are final and never renamed
+    │  datetime 目录是终态，永不改名
     │
     ▼
-draft closed without a message → folder removed, sidecar row dropped
+草稿未发消息即关闭 → 目录不存在，sidecar 无行
     │
     ▼
-every prompt assembly → systemPrompt.context() names THIS session's folder
+每轮装配 → systemPrompt.context() 告知本会话的目录
     │
     ▼
-Model writes file → tools.guard() checks the resolved target
-    │  write(file_path="output.txt")   → workplace/output.txt      → DENY
-    │  write(file_path="src/main.py")  → workplace/<own>/src/...   → ALLOW
-    │  write(file_path="my-repo/x.md") → workplace/my-repo/x.md    → ALLOW
-    │  write(file_path="<other-session>/x.md")                     → DENY
+模型写文件 → tools.guard() 检查解析后的落点
+    │  write(file_path="output.txt")   → workplace/output.txt      → 拒绝
+    │  write(file_path="src/main.py")  → workplace/<自己>/src/...  → 放行
+    │  write(file_path="my-repo/x.md") → workplace/my-repo/x.md    → 放行
+    │  write(file_path="<别的会话>/x.md")                          → 拒绝
     │
     ▼
-sidebar session hover card → host route /better-workplace/api/sessions
+侧栏会话 hover 卡片 → 宿主路由 /better-workplace/api/sessions
     │  sessionId → { dir: "20261130145430", at: <epoch ms> }
     ▼
-lib/client.js → slot 'sidebar.session.row.hover' → "2026-11-30 14:54:30"
-    │  (CSS hides the card's own relative line for session cards only)
+lib/client.js → 插槽 'sidebar.session.row.hover' → "2026-11-30 14:54:30"
+    │  （CSS 只对会话卡片隐藏它自己那行相对时间）
 ```
 
-Shell redirection is **not** intercepted: this DSH build offers no veto hook on
-the filesystem layer (`fs/write-intent` carries an optimistic-concurrency
-version, not a decision), so the prompt rules cover `echo x > file` instead.
+Shell 重定向**不会**被拦截：这一版 DSH 在文件系统层没有否决钩子（`fs/write-intent` 带的是乐观并发版本号，不是许可决定），所以 `echo x > file` 这类写法只能靠提示规则覆盖。
 
-## Known Limitations
+## 已知限制
 
-1. **Session cwd is immutable.** DSH's `SessionHeader.cwd` is set at creation and cannot change. This plugin does NOT change cwd — it uses soft isolation (prompt + guards). Shell tools (`ops_bash`, `pwsh`) still default to the workplace root; the prompt rules guide the model to `cd` into the session directory.
+1. **会话 cwd 不可变。** DSH 的 `SessionHeader.cwd` 在创建时确定，之后不能改。本插件**不**切换 cwd，只做软隔离（提示 + 守卫）。Shell 工具（`ops_bash`、`pwsh`）仍以工作区根为默认目录，由提示规则引导模型先 `cd` 进自己的目录。
 
-2. **A directory name is fixed when the first message arrives.** With the
-   default `datetime` strategy the folder is named for the second that message
-   was recorded; nothing renames it later, so a path you saw at any point still
-   works. `semantic` mode is the only one that renames, and only once, at that
-   same moment.
+2. **目录名在第一条消息到达时确定。** 默认 `datetime` 策略下，文件夹以那条消息被记录的那一秒命名，之后不再改名，所以你任何时刻看到的路径都仍然有效。只有 `semantic` 模式会改名，且只在那一刻改一次。
 
-3. **No cross-session file sharing.** Sessions cannot write into each other's directories. Pre-existing directories in the root (a checkout, a notes folder) stay writable — only the shallow root surface and sibling session directories are policed.
+3. **会话之间不能交叉写。** 一个会话写不进另一个会话的目录。根目录里**原有**的目录（某个仓库、某个笔记夹）保持可写——被管住的只有根部浅层表面与兄弟会话目录。
 
-4. **`.dsh-better-workplace.json` sidecar file.** The session→directory mapping persists in this file. It is stored in the workplace root (the one file the plugin is allowed to write there). Deleting it loses the mapping for restored sessions; they then get a fresh directory.
+4. **`.dsh-better-workplace.json` 是映射文件。** 会话 → 目录的映射存在这里，位置就在工作区根（这是插件唯一被允许写进根的文件）。删掉它，恢复的会话就失去映射，会拿到一个全新目录。
 
-5. **Only the root surface is policed.** Writes are blocked when they land directly in the workplace root (`workplace/output.csv`) or inside another session's directory. Anything nested deeper in a pre-existing project folder passes through, so keeping a repo in the workspace keeps working. Writes outside the workplace root are never touched.
+5. **只管根部表面。** 落点直接在根（`workplace/output.csv`）或在别的会话目录内时才拦。嵌在既有项目目录深处的写入一律放行，所以在工作区里放一个 git 仓库照样能用。工作区根之外的写入完全不碰。
 
-6. **The hover stamp degrades without an HTTP host.** The absolute time comes from the host over `/better-workplace/api/sessions` as `{ dir, at }`. The route is registered from a `ctx.inject(['webServer'], …)` child fiber — not from this plugin's own `inject`, which would take the guard down on a carrier without HTTP, and not with a `ctx.get('webServer')` probe, which returns `undefined` at apply time because the service materializes later. A host with no `webServer` keeps the guard and the prompt context and registers no route; the card then falls back to the session's `updatedAt`, which is the last activity, not the creation instant.
+6. **没有 HTTP 宿主时，卡片时间会退化。** 绝对时刻经 `/better-workplace/api/sessions` 以 `{ dir, at }` 形式下发。路由注册在 `ctx.inject(['webServer'], …)` 的子 fiber 里——不是本插件自己的 `inject`（那会让没有 HTTP 的载体整个插件不激活），也不是 `ctx.get('webServer')` 探测（apply 阶段服务还没装配，只会拿到 `undefined`）。没有 `webServer` 的宿主仍然保留守卫与提示上下文，只是不注册路由，卡片退回到会话的 `updatedAt`——那是最后活动时间，不是创建时刻。
 
-7. **The hover stamp matches on generated class substrings.** DSH emits CSS-module names with a hash prefix (`wnFoaW_hoverTime`), so the replacement line is scoped with `[class*="hoverTime"]` plus `:has([class*="hoverStatus"])` / `:has([class*="hoverArchived"])` to leave the Workspace card untouched. A future DSH release that renames those classes drops the stamp back to the native relative wording instead of breaking the sidebar.
+7. **卡片时间依赖生成的类名子串。** DSH 输出的 CSS module 类名带哈希前缀（`wnFoaW_hoverTime`），所以替换行用 `[class*="hoverTime"]` 加 `:has([class*="hoverStatus"])` / `:has([class*="hoverArchived"])` 来限定作用域，从而不碰 Workspace 卡片。将来 DSH 若改了这些类名，卡片会退回原生的相对时间，而不会把侧栏弄坏。
 
-8. **Shell redirection is unchecked.** `echo x > file`, `python script.py --out out.csv` and similar paths are invisible to the tool guard. The injected prompt rules ask the model to `cd` into its session directory first; that is the only defence at this layer.
+8. **Shell 重定向不受检查。** `echo x > file`、`python script.py --out out.csv` 这类路径对工具守卫不可见。注入的提示规则要求模型先 `cd` 进自己的会话目录，这是这一层唯一的防线。
 
+9. **回收只删空目录。** 只有当文件夹里除了空的分类子目录什么都没有时才删除——那正是未使用的草稿留下的空壳。里面任意深度只要有一个真实文件，整个文件夹就被保住。别的东西从不删除。
 
-9. **Folder recycling only ever removes empty folders.** A folder is deleted only when it holds nothing but empty category directories — the shell an unused draft leaves behind. One real file anywhere inside it, at any depth, protects the whole folder. Nothing else is ever deleted.
-10. **A blank conversation shows the time you hover it, not a stored time.** DSH keeps one blank session alive and reuses it until you send a prompt, so the session has no meaningful timestamp of its own — its `updatedAt` is the moment that window was first opened, however long ago. The card is therefore stamped with the current instant until the first message arrives; from then on it shows the folder's exact instant, and both agree with the folder name character for character.
+10. **空白对话显示的是「读取这一刻」，不是存储的时间。** DSH 会保留一个空白会话并反复复用，直到你发出提示，所以它本身没有有意义的时间戳——它的 `updatedAt` 是那个窗口**第一次**打开的时刻，可能是很久以前。因此在第一条消息到达之前，卡片盖的是当前时刻；此后显示文件夹的确切时刻，两者与目录名逐字符一致。
 
-## DSH API Signatures Used
+## 用到的 DSH API 签名
 
-All of these were verified against the running desktop build (`app.asar` sources
-plus `cordis_inspect_query`), not inferred from older docs.
+以下全部对着运行中的桌面版核对过（`app.asar` 源码 + `cordis_inspect_query`），不是从旧文档推的。
 
-| API | Signature |
-|-----|-----------|
+| API | 签名 |
+|-----|------|
 | `session/created` | `(this: Scoped<Session>, session: Session): void` |
 | `session/event` | `(this: Scoped<Session>, session: Session, event: SessionEvent): void` |
 | `agent/created` | `({ agent, source, signal? }): void \| Promise<void>` |
 | `session/disposed` | `(this: Scoped<Session>, session: Session): void` |
 | `systemPrompt.context()` | `context({ name, order, text: string \| ((ac: AssembleContext) => string), required? }): () => void` |
 | `tools.guard()` | `guard(fn: (execution: Readonly<ToolExecution>) => string \| { reason, info? } \| undefined): () => void` |
-| `ctx.get(name)` | optional service lookup (`workingDirectory`, `webServer`) |
+| `ctx.get(name)` | 可选服务查找（`workingDirectory`、`webServer`） |
 | `ctx.effect()` | `effect(() => () => void): Disposable<Promise<void>>` |
 | `webServer.register()` | `register({ kind: 'exact' \| 'prefix', path: string, handler: (req, res) => void }): () => void` |
 | `slots.inject()` | `inject(slot: string, fn: () => Disposable): () => void` |
 | `slots.register()` | `register({ name, id, order, registrant, inject: (props) => object }, Component): () => void` |
 | `__ModuleLoader__.load()` | `load({ id: string, factory: (require) => { apply, inject } }): void` |
 
-Two details worth keeping in mind when extending this plugin:
+扩展本插件时有四个细节要记住：
 
-- `AssembleContext` is built by `assembleContextFor(agent)` as `{ agent, scope: agent }`, so a context provider reads the live `Agent` — and therefore the `SessionId` — from `ac.agent`. That is how the prompt names the right directory per session.
-- `SessionHeader` has **no `title` field** in this build (`{ version, id, createdAt, cwd?, parentSession?, isSeeded, origin?, delegationDepth?, agentPreset? }`), so the directory name comes from the first user message, never from a session title.
-- `SessionEvent` carries its own `time: number` (`{ type, seq, time, data, ignorable? }`), so the first `user/message` answers "when did this conversation actually begin" without trusting `header.createdAt`, which is the moment the window was opened.
-- `SessionSummary` — the only per-session object the client half can read — has **no creation time** either (`{ agentAvailable, formatStatus?, sessionId, updatedAt, running, blank, parentSessionId?, origin?, cwd?, projections? }`). That is why the hover stamp is delivered from the host side over HTTP rather than computed in the browser.
+- `AssembleContext` 由 `assembleContextFor(agent)` 构造为 `{ agent, scope: agent }`，所以上下文 provider 能从 `ac.agent` 读到活的 `Agent`，也就拿到了 `SessionId`。提示能按会话给出正确目录，靠的就是这个。
+- 这一版的 `SessionHeader` **没有 `title` 字段**（只有 `{ version, id, createdAt, cwd?, parentSession?, isSeeded, origin?, delegationDepth?, agentPreset? }`），所以目录名只能来自首条用户消息，永远不来自会话标题。
+- `SessionEvent` 自带 `time: number`（`{ type, seq, time, data, ignorable? }`），所以第一条 `user/message` 就能回答「这次对话到底什么时候开始的」，不必相信 `header.createdAt`——那是窗口被打开的时刻。
+- `SessionSummary`——浏览器侧唯一能读到的每会话对象——同样**没有创建时间**（`{ agentAvailable, formatStatus?, sessionId, updatedAt, running, blank, parentSessionId?, origin?, cwd?, projections? }`）。这就是卡片时间必须从宿主侧经 HTTP 下发、而不能在浏览器里算出来的原因。
 
-## Compatible DSH Versions
+## 兼容版本
 
-- DSH desktop ≥ 0.9 (verified on the `deepseek-v4.1-flash-1017` desktop build)
-- No `@deepseek-ai/*` runtime imports: the host half only uses the injected
-  `tools` and `systemPrompt` services plus optional `ctx.get('workingDirectory')`
-  and a `ctx.inject(['webServer'], …)` child fiber for the map route; the
-  browser half only touches `slots` and the
-  global `__ModuleLoader__` / `react` provided by the shell.
-- `engines.node >= 22` (ESM, `import.meta.dirname`)
+- DSH 桌面版 ≥ 0.9（在 `deepseek-v4.1-flash-1017` 桌面构建上验证）
+- 不 import 任何 `@deepseek-ai/*` 运行时包：宿主侧只用注入的 `tools` 与 `systemPrompt`，加上可选的 `ctx.get('workingDirectory')` 和一条 `ctx.inject(['webServer'], …)` 子 fiber 提供映射路由；浏览器侧只碰 `slots` 与外壳提供的全局 `__ModuleLoader__` / `react`
+- `engines.node >= 22`（ESM、`import.meta.dirname`）
 
-## License
+## 许可证
 
 MIT
