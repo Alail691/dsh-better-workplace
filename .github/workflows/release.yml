@@ -158,18 +158,32 @@ jobs:
           node-version: '22'
           registry-url: 'https://registry.npmjs.org'
 
-      - name: Publish when a token is configured
+      - name: Publish to the registry
         shell: bash
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
-            echo "No NPM_TOKEN secret is configured; skipping the npm publish."
-            exit 0
-          fi
+          set -uo pipefail
+          note() { echo "::notice title=npm::$(printf '%s' "$1" | tr '\n' ' ' | cut -c1-900)"; }
+
           VERSION="$(node -p "require('./package.json').version")"
           if npm view "dsh-better-workplace@$VERSION" version >/dev/null 2>&1; then
-            echo "dsh-better-workplace@$VERSION is already on npm; nothing to publish."
+            note "dsh-better-workplace@$VERSION is already published; nothing to do."
             exit 0
           fi
-          npm publish --access public --provenance
+
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            note "publishing dsh-better-workplace@$VERSION with NPM_TOKEN"
+          else
+            note "no NPM_TOKEN; trying npm trusted publishing through OIDC"
+          fi
+
+          if ! npm publish --access public --provenance >publish.log 2>&1; then
+            if grep -qiE 'ENEEDAUTH|E401|E403|not authenticated|two-factor' publish.log; then
+              note "not authorised to publish. Either add the NPM_TOKEN secret, or configure a trusted publisher for this repository in the package settings on npmjs.com. Details: $(tail -c 500 publish.log)"
+              exit 0
+            fi
+            echo "::error title=npm::publish failed: $(tail -c 800 publish.log | tr '\n' ' ')"
+            exit 1
+          fi
+          note "published dsh-better-workplace@$VERSION"
