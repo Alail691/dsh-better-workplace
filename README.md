@@ -175,6 +175,7 @@ dsh-better-workplace/
 ├── cordis.patch.yml      # 插件注册与默认配置
 ├── package.json          # dsh.bundle + dsh.client 声明
 ├── icon.svg              # 插件图标
+├── LICENSE               # MIT 许可证
 ├── README.md             # 简体中文（默认，GitHub 首页显示）
 └── README.en.md          # English
 ```
@@ -278,4 +279,6 @@ Shell 重定向**不会**被拦截：这一版 DSH 在文件系统层没有否�
 
 ## 许可证
 
-MIT
+[MIT](LICENSE) © 2026 Alail691
+
+你可以自由使用、修改、分发本插件，包括商业用途，只需在各副本中保留上述版权声明与许可声明。软件按「原样」提供，不附带任何担保。

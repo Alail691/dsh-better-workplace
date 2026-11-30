@@ -211,6 +211,7 @@ dsh-better-workplace/
 ├── cordis.patch.yml      # Plugin registration with default config
 ├── package.json          # DSH bundle + dsh.client declarations
 ├── icon.svg              # Plugin icon
+├── LICENSE               # MIT licence
 ├── README.md             # 简体中文 (default, shown on GitHub)
 └── README.en.md          # English (this file)
 ```
@@ -325,4 +326,8 @@ Two details worth keeping in mind when extending this plugin:
 
 ## License
 
-MIT
+[MIT](LICENSE) © 2026 Alail691
+
+Free to use, modify, and redistribute, including commercially, as long as the
+copyright and permission notice above stay in all copies. Provided as is,
+without warranty of any kind.
