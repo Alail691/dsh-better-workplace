@@ -50,8 +50,11 @@ jobs:
         shell: bash
         run: |
           set -x
-          git archive --format=zip --prefix="dsh-better-workplace/" -o source.zip HEAD
-          ls -l source.zip
+          VERSION="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' package.json | head -1)"
+          echo "version=$VERSION"
+          git archive --format=zip --prefix="dsh-better-workplace/" \
+            -o "dsh-better-workplace-${VERSION}.zip" HEAD
+          ls -l *.zip
 
       - name: Write the checksums
         continue-on-error: true
@@ -67,7 +70,7 @@ jobs:
           set -euo pipefail
           ls -la
           test -n "${{ steps.pack.outputs.name }}" || { echo "npm pack produced no tarball"; exit 1; }
-          test -f source.zip || { echo "the source archive is missing"; exit 1; }
+          ls dsh-better-workplace-*.zip >/dev/null || { echo "the source archive is missing"; exit 1; }
           test -f SHA256SUMS || { echo "the checksum file is missing"; exit 1; }
 
       - uses: actions/upload-artifact@v4
@@ -75,7 +78,7 @@ jobs:
           name: release-assets
           path: |
             dsh-better-workplace-*.tgz
-            source.zip
+            dsh-better-workplace-*.zip
             SHA256SUMS
           if-no-files-found: error
 
@@ -115,8 +118,7 @@ jobs:
           TGZ="$(ls -1 assets/dsh-better-workplace-*.tgz 2>/dev/null | head -1)"
           [ -n "$TGZ" ] || { announce "no tarball in the artifact"; exit 1; }
           cp "$TGZ" dist/
-          cp assets/source.zip "dist/dsh-better-workplace-${VERSION}.zip" \
-            || { announce "source.zip is missing from the artifact"; exit 1; }
+          cp assets/dsh-better-workplace-*.zip dist/ || { announce "the source zip is missing"; exit 1; }
           cp assets/SHA256SUMS dist/ || { announce "SHA256SUMS is missing"; exit 1; }
           ls -l dist
 
