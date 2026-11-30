@@ -3,6 +3,10 @@
 > Per-session isolated workspace subdirectories for DeepSeek Harness (DSH).
 > Every chat gets its own organized folder — no more cluttered workplace root.
 
+**English | [简体中文](README.zh.md)**
+
+![Workspace layout: a cluttered root before, one timestamped folder per conversation after](assets/overview.png)
+
 ## Problem
 
 DSH agents dump every generated file into the workplace root directory, creating a flat, unmanageable mess:
@@ -48,6 +52,8 @@ Hovering that conversation in the sidebar then shows the same instant in a
 readable form — `2026-11-30 14:54:30` instead of the card's usual "3 分钟前" —
 so the card and the folder always agree.
 
+![Sidebar session card: the relative distance replaced by an absolute instant](assets/hover-card.png)
+
 ## How It Works
 
 Three parts: two enforce, one informs — and the browser half makes the folder
@@ -69,6 +75,8 @@ draft (an abandoned window, a DSH restart mid-draft), it is recycled on
 adoption, on disposal, or at the next assembly: a folder holding only empty
 category directories is deleted, while a folder with any real file in it is
 never touched.
+
+![Folder lifecycle](assets/lifecycle.png)
 
 The guard resolves relative paths against the workplace root (the session's
 `cwd`), not against the DSH process cwd, and normalizes Windows drive-letter
@@ -191,14 +199,16 @@ dsh-better-workplace/
 │   └── client.js         # Browser half: session hover card stamp (web bundle)
 ├── test/
 │   ├── harness.mjs       # 58 assertions, no DSH needed: node test/harness.mjs
-│   └── client.mjs        # 20 assertions on the bundle, no browser: node test/client.mjs
+│   └── client.mjs        # 41 assertions on the bundle, no browser: node test/client.mjs
 ├── locale/
 │   ├── en.json           # Plugin metadata (title, description)
 │   └── zh.json           # Chinese metadata
+├── assets/               # README illustrations
 ├── cordis.patch.yml      # Plugin registration with default config
 ├── package.json          # DSH bundle + dsh.client declarations
 ├── icon.svg              # Plugin icon
-└── README.md
+├── README.md             # English
+└── README.zh.md          # 简体中文
 ```
 
 ### Flow
