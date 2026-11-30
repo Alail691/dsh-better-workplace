@@ -1,7 +1,7 @@
 {
   "name": "dsh-better-workplace",
-  "version": "1.3.4",
-  "description": "Per-session workspace subdirectories for DSH: every conversation writes into its own YYYYMMDDHHmmss folder with docs/src/data/assets/tmp category subfolders, and the sidebar hover card shows that instant as an absolute YYYY-MM-DD HH:mm:ss stamp.",
+  "version": "1.4.0",
+  "description": "Per-session workspace subdirectories for DSH: folders appear at the first message, are named YYYYMMDDHHmmss, carry docs/src/data/assets/tmp category subfolders, and unused drafts leave nothing behind.",
   "type": "module",
   "main": "index.js",
   "exports": {

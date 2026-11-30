@@ -22,9 +22,9 @@ workplace/                     # Before
 
 ## Solution
 
-Every conversation gets one folder named after the second it started
-(`YYYYMMDDHHmmss`), and everything that conversation produces goes inside it,
-sorted by kind:
+Every conversation gets one folder named after the second its first message
+arrived (`YYYYMMDDHHmmss`), and everything that conversation produces goes
+inside it, sorted by kind:
 
 ```
 workplace/                          # After
@@ -40,6 +40,10 @@ workplace/                          # After
 └── .dsh-better-workplace.json      # SessionId → folder mapping
 ```
 
+Opening a new conversation does **not** create anything: the folder appears with
+the first message, so a window you opened by mistake and closed leaves nothing
+behind — no stray folder, and no later conversation inheriting its timestamp.
+
 Hovering that conversation in the sidebar then shows the same instant in a
 readable form — `2026-11-30 14:54:30` instead of the card's usual "3 分钟前" —
 so the card and the folder always agree.
@@ -54,6 +58,17 @@ name legible in the one place you look for a conversation's age.
 | 1 | `tools.guard()` | Every `write` / `edit` / `ops_write_file` / `apply_patch` call whose target lands on the bare workspace root or inside a sibling session's directory |
 | 2 | `systemPrompt.context()` | Not enforcement — it tells *this* agent, on every assembly, exactly which directory is its own and which category folder each kind of file belongs in |
 | 3 | Browser half (`lib/client.js`) | The sidebar's session hover card: the folder's `YYYYMMDDHHmmss` instant is rendered as `YYYY-MM-DD HH:mm:ss`, replacing the relative distance the card normally shows |
+
+A folder lives exactly as long as a conversation does. `session/created` and
+`agent/created` only *park* a session: it is remembered as pending and told the
+folder is not there yet. The first `user/message` allocates it, and that
+event's own `time` — not `header.createdAt` — names it, so a window left open
+for an hour is not named an hour in the past. A pending session that goes away
+allocates nothing at all. If a sidecar row still points at the empty shell of a
+draft (an abandoned window, a DSH restart mid-draft), it is recycled on
+adoption, on disposal, or at the next assembly: a folder holding only empty
+category directories is deleted, while a folder with any real file in it is
+never touched.
 
 The guard resolves relative paths against the workplace root (the session's
 `cwd`), not against the DSH process cwd, and normalizes Windows drive-letter
@@ -167,7 +182,7 @@ dsh-better-workplace/
 │   ├── session-store.js  # Persistent SessionId → dirPath mapping (sidecar)
 │   └── client.js         # Browser half: session hover card stamp (web bundle)
 ├── test/
-│   ├── harness.mjs       # 38 assertions, no DSH needed: node test/harness.mjs
+│   ├── harness.mjs       # 58 assertions, no DSH needed: node test/harness.mjs
 │   └── client.mjs        # 20 assertions on the bundle, no browser: node test/client.mjs
 ├── locale/
 │   ├── en.json           # Plugin metadata (title, description)
@@ -181,21 +196,28 @@ dsh-better-workplace/
 ### Flow
 
 ```
-Session created
+New conversation opened
     │
     ▼
-session/created → generateDirName() → "20261130145430" (datetime = start time)
+session/created → adopt() → parked: no folder, prompt says "not created yet"
+    │  (a sidecar row pointing at an empty shell is recycled here)
     │
     ▼
-mkdir workplace/20261130145430/{docs,src,data,assets,tmp}/
+first user/message → its own event.time T names the folder
     │
     ▼
-(namingStrategy: semantic only) first user message → rename once to a slug
+mkdir workplace/T/{docs,src,data,assets,tmp}/
+    │
+    ▼
+(namingStrategy: semantic only) the same message renames it once to a slug
     │  "帮我用 python 写个网页爬虫" → "python-web-scraper"
-    │  datetime directories are final and never renamed
+    │  datetime folders are final and never renamed
     │
     ▼
-every prompt assembly → systemPrompt.context() names THIS session's directory
+draft closed without a message → folder removed, sidecar row dropped
+    │
+    ▼
+every prompt assembly → systemPrompt.context() names THIS session's folder
     │
     ▼
 Model writes file → tools.guard() checks the resolved target
@@ -206,7 +228,7 @@ Model writes file → tools.guard() checks the resolved target
     │
     ▼
 sidebar session hover card → host route /better-workplace/api/sessions
-    │  sessionId → "20261130145430"
+    │  sessionId → { dir: "20261130145430", at: <epoch ms> }
     ▼
 lib/client.js → slot 'sidebar.session.row.hover' → "2026-11-30 14:54:30"
     │  (CSS hides the card's own relative line for session cards only)
@@ -220,10 +242,11 @@ version, not a decision), so the prompt rules cover `echo x > file` instead.
 
 1. **Session cwd is immutable.** DSH's `SessionHeader.cwd` is set at creation and cannot change. This plugin does NOT change cwd — it uses soft isolation (prompt + guards). Shell tools (`ops_bash`, `pwsh`) still default to the workplace root; the prompt rules guide the model to `cd` into the session directory.
 
-2. **A directory name is fixed at creation.** With the default `datetime`
-   strategy the folder is the second the conversation started; nothing renames
-   it later, so a path you saw at any point still works. `semantic` mode is the
-   only one that renames, and only once, when the first message arrives.
+2. **A directory name is fixed when the first message arrives.** With the
+   default `datetime` strategy the folder is named for the second that message
+   was recorded; nothing renames it later, so a path you saw at any point still
+   works. `semantic` mode is the only one that renames, and only once, at that
+   same moment.
 
 3. **No cross-session file sharing.** Sessions cannot write into each other's directories. Pre-existing directories in the root (a checkout, a notes folder) stay writable — only the shallow root surface and sibling session directories are policed.
 
@@ -236,6 +259,8 @@ version, not a decision), so the prompt rules cover `echo x > file` instead.
 7. **The hover stamp matches on generated class substrings.** DSH emits CSS-module names with a hash prefix (`wnFoaW_hoverTime`), so the replacement line is scoped with `[class*="hoverTime"]` plus `:has([class*="hoverStatus"])` / `:has([class*="hoverArchived"])` to leave the Workspace card untouched. A future DSH release that renames those classes drops the stamp back to the native relative wording instead of breaking the sidebar.
 
 8. **Shell redirection is unchecked.** `echo x > file`, `python script.py --out out.csv` and similar paths are invisible to the tool guard. The injected prompt rules ask the model to `cd` into its session directory first; that is the only defence at this layer.
+
+9. **Folder recycling only ever removes empty folders.** A folder is deleted only when it holds nothing but empty category directories — the shell an unused draft leaves behind. One real file anywhere inside it, at any depth, protects the whole folder. Nothing else is ever deleted.
 
 ## DSH API Signatures Used
 
@@ -261,6 +286,7 @@ Two details worth keeping in mind when extending this plugin:
 
 - `AssembleContext` is built by `assembleContextFor(agent)` as `{ agent, scope: agent }`, so a context provider reads the live `Agent` — and therefore the `SessionId` — from `ac.agent`. That is how the prompt names the right directory per session.
 - `SessionHeader` has **no `title` field** in this build (`{ version, id, createdAt, cwd?, parentSession?, isSeeded, origin?, delegationDepth?, agentPreset? }`), so the directory name comes from the first user message, never from a session title.
+- `SessionEvent` carries its own `time: number` (`{ type, seq, time, data, ignorable? }`), so the first `user/message` answers "when did this conversation actually begin" without trusting `header.createdAt`, which is the moment the window was opened.
 - `SessionSummary` — the only per-session object the client half can read — has **no creation time** either (`{ agentAvailable, formatStatus?, sessionId, updatedAt, running, blank, parentSessionId?, origin?, cwd?, projections? }`). That is why the hover stamp is delivered from the host side over HTTP rather than computed in the browser.
 
 ## Compatible DSH Versions

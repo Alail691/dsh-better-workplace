@@ -53,7 +53,7 @@
 
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { mkdir, readFile, rename, stat } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import { generateDirName, slugify } from './lib/dir-namer.js';
 import {
   extractWritePath,
@@ -182,6 +182,16 @@ export function apply(ctx, rawConfig) {
   const sidecars = new Map();
   /** @type {Map<string, ReturnType<typeof setTimeout>>} normalized root → timer */
   const saveTimers = new Map();
+
+  /**
+   * Sessions that exist only as an opened window: no message, no directory.
+   *
+   * The sidebar hands out a blank session before the user types anything, and it
+   * may hand the same one out again much later. Allocating a directory on
+   * `session/created` would leave one orphan folder behind every draft that was
+   * abandoned, so allocation waits for the first real message.
+   */
+  const pending = new Set();
 
   /**
    * Sidecar path for a root, loading the previous run's mapping on first use.
@@ -325,6 +335,119 @@ export function apply(ctx, rawConfig) {
   }
 
   /**
+   * Whether a session has ever carried a user-authored message.
+   *
+   * This is what separates "a conversation" from "a window someone opened": the
+   * sidebar's blank session carries no message until the user speaks, and DSH
+   * records that state as `blank` in its own session list metadata.
+   *
+   * @param {object} session live Session
+   * @returns {boolean}
+   */
+  function hasUserContent(session) {
+    try {
+      const messages = typeof session?.deriveMessages === 'function' ? session.deriveMessages() : [];
+      for (const message of messages) {
+        if (message?.source?.kind === 'user') return true;
+      }
+    } catch {
+      // A session still loading reports nothing; treat it as empty.
+    }
+    return false;
+  }
+
+  /**
+   * Whether a directory holds nothing a person would miss.
+   *
+   * A folder allocated for a draft contains only the empty category folders the
+   * plugin created. Reclaiming one is safe; anything else — a file anywhere in
+   * the tree — makes it a real workspace and it stays.
+   *
+   * @param {string} dir
+   * @param {number} [depth]
+   * @returns {Promise<boolean>}
+   */
+  async function isEmptyTree(dir, depth = 0) {
+    if (depth > 4) return false;
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) return false;
+      if (!(await isEmptyTree(join(dir, entry.name), depth + 1))) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Decide whether an arriving session gets a directory right away.
+   *
+   * Three cases: a conversation that already has history (restored, reopened)
+   * needs its directory immediately, a subagent works inside its parent's, and
+   * anything else is an empty draft that waits for its first message.
+   *
+   * @param {object} session live Session
+   */
+  function adopt(session) {
+    const sessionId = String(session?.id ?? '');
+    if (sessionId.length === 0) return;
+    const parent = session?.header?.parentSession;
+    const shared = parent !== undefined && parent !== null;
+    const known = store.get(sessionId) !== undefined;
+    const content = hasUserContent(session);
+
+    if (known && !content && !shared) {
+      // The row points at a folder from a draft nobody used. Clear it and wait
+      // for a real message, which then names the folder after its own instant.
+      pending.add(sessionId);
+      recycleEmpty(sessionId).catch((error) => {
+        warn(ctx, `workspace cleanup failed for ${sessionId}: ${messageOf(error)}`);
+      });
+      return;
+    }
+
+    if (known || content || shared) {
+      pending.delete(sessionId);
+      ensureWorkspace(session).catch((error) => {
+        warn(ctx, `workspace creation failed for ${sessionId}: ${messageOf(error)}`);
+      });
+      return;
+    }
+    pending.add(sessionId);
+  }
+
+  /**
+   * Drop a directory that holds nothing a user would miss.
+   *
+   * A folder is allocated for a draft the moment the window opens. If the user
+   * closes it without writing anything, the folder contains at most the empty
+   * category scaffolding, and DSH hands the same session back later — which
+   * would make the next conversation inherit a stale folder and a stale time.
+   * Recycling on adoption and on disposal keeps "no message, no folder" true
+   * for the whole lifetime of the session.
+   *
+   * @param {string} sessionId session owning the row
+   * @returns {Promise<boolean>} whether a directory was removed
+   */
+  async function recycleEmpty(sessionId) {
+    const entry = store.get(sessionId);
+    if (!entry) return false;
+    const alive = await stat(entry.dir)
+      .then((info) => info.isDirectory())
+      .catch(() => false);
+    // Anything a user could have written lives in here; leave it alone.
+    if (alive && !(await isEmptyTree(entry.dir))) return false;
+    if (alive) await rm(entry.dir, { recursive: true, force: true }).catch(() => {});
+    store.remove(sessionId);
+    scheduleSave(dirname(entry.dir));
+    if (config.verbose) info_(ctx, `recycled unused ${entry.dir}`);
+    return true;
+  }
+
+  /**
    * Create (or reuse) the workspace for a session and its category folders.
    *
    * A subagent inherits the directory of its parent session instead of getting
@@ -332,9 +455,12 @@ export function apply(ctx, rawConfig) {
    *
    * @param {object} session live Session
    * @param {string} [hintText] title or first message, when known
+   * @param {number} [at] epoch ms to name the directory after; the moment the
+   *   first real message arrived, which is later than the moment a draft was
+   *   opened if the user walked away and came back
    * @returns {Promise<string>} absolute workspace directory
    */
-  async function ensureWorkspace(session, hintText) {
+  async function ensureWorkspace(session, hintText, at) {
     const sessionId = String(session?.id ?? '');
     if (sessionId.length === 0) throw new Error('session has no id');
 
@@ -353,8 +479,9 @@ export function apply(ctx, rawConfig) {
         const created = Number(session?.header?.createdAt);
         if (store.stamp(sessionId, created)) scheduleSave(rootFor(session));
         return existing.dir;
+      } else {
+        store.remove(sessionId);
       }
-      store.remove(sessionId);
     }
 
     // Subagents share their parent's workspace.
@@ -369,7 +496,9 @@ export function apply(ctx, rawConfig) {
     }
 
     const root = rootFor(session);
-    const createdAt = Number(session?.header?.createdAt) || Date.now();
+    // The naming instant prefers the first message over the header: a draft
+    // left open for an hour must not be named an hour in the past.
+    const createdAt = Number(at) || Number(session?.header?.createdAt) || Date.now();
     const { dirName, semantic } = generateDirName({
       text: hintText ?? firstUserText(session),
       createdAt,
@@ -468,38 +597,58 @@ export function apply(ctx, rawConfig) {
 
   // ── 1. Session lifecycle ──────────────────────────────────────────
 
+  // Opening a window is not a conversation: `adopt` allocates a directory only
+  // for a session that already has history, and parks an empty draft instead.
   ctx.on('session/created', (session) => {
-    ensureWorkspace(session).catch((error) => {
-      warn(ctx, `workspace creation failed for ${String(session?.id)}: ${messageOf(error)}`);
-    });
+    adopt(session);
   });
 
   // Agents reach this after factory setup; restored sessions arrive with no
-  // `session/created` dispatch, so this is where their directory gets ensured.
+  // `session/created` dispatch, so this is the other entry point.
   ctx.on('agent/created', (payload) => {
     const agent = payload?.agent;
     if (!agent?.session) return;
-    ensureWorkspace(agent.session).catch((error) => {
-      warn(ctx, `workspace creation failed for ${String(agent.id)}: ${messageOf(error)}`);
-    });
+    adopt(agent.session);
   });
 
-  // The first user-authored message decides the semantic name.
+  // The first user-authored message is what creates the directory, and its own
+  // `time` is what names it: the folder then records the moment the
+  // conversation really began, not the moment the draft window was opened.
   ctx.on('session/event', (session, event) => {
     if (event?.type !== 'user/message') return;
     const source = event.data?.source;
     // Skip messages another plugin injected on the model's behalf.
     if (source && source.kind !== 'user') return;
+    const sessionId = String(session?.id ?? '');
+    if (sessionId.length === 0) return;
+
     const body = textOfMessage(event.data);
-    if (body.length === 0) return;
-    upgradeName(session, body).catch(() => {});
+    const first = store.get(sessionId) === undefined;
+    const stamp = first ? Number(event.time) || Date.now() : undefined;
+
+    ensureWorkspace(session, body.length > 0 ? body : undefined, stamp)
+      .then(() => {
+        pending.delete(sessionId);
+        // `semantic` wants the message text; a datetime name is already final.
+        return body.length > 0 ? upgradeName(session, body) : undefined;
+      })
+      .catch((error) => {
+        warn(ctx, `workspace creation failed for ${sessionId}: ${messageOf(error)}`);
+      });
   });
 
   ctx.on('session/disposed', (session) => {
     const sessionId = String(session?.id ?? '');
     if (sessionId.length === 0) return;
-    store.remove(sessionId);
-    scheduleSave();
+    pending.delete(sessionId);
+    if (hasUserContent(session)) {
+      // The conversation produced something; its folder stays.
+      if (store.get(sessionId) !== undefined) scheduleSave();
+      return;
+    }
+    recycleEmpty(sessionId).catch((error) => {
+      warn(ctx, `workspace cleanup failed for ${sessionId}: ${messageOf(error)}`);
+    });
   });
 
   // ── 2. Prompt: where this session writes ──────────────────────────
@@ -530,7 +679,24 @@ export function apply(ctx, rawConfig) {
         scheduleSave(rootFor(live));
       }
 
-      const dir = sessionId.length > 0 ? store.dirOf(sessionId) : undefined;
+      // Restored sessions may reach neither `session/created` nor
+      // `agent/created`. If such a session comes back without a single user
+      // message while the sidecar still points at a folder, that folder is the
+      // unused shell of a draft: park the session and clear it, so the first
+      // real message names a fresh folder at its own instant.
+      if (sessionId.length > 0 && !pending.has(sessionId)
+        && store.get(sessionId) !== undefined && !hasUserContent(live)) {
+        pending.add(sessionId);
+        recycleEmpty(sessionId).catch((error) => {
+          warn(ctx, `workspace cleanup failed for ${sessionId}: ${messageOf(error)}`);
+        });
+      }
+
+      // A parked draft has no directory yet, whatever the sidecar still says
+      // about an older run of the same session id.
+      const dir = sessionId.length > 0 && !pending.has(sessionId)
+        ? store.dirOf(sessionId)
+        : undefined;
 
       const categoryLines = categories
         .map((category) => `- \`${category}/\` — ${text[category] ?? 'other files'}`)
@@ -539,7 +705,10 @@ export function apply(ctx, rawConfig) {
       if (!dir) {
         return [
           '## 会话工作目录',
-          '本会话的专属子目录正在创建中。在它可用之前，请勿在工作区根目录新建文件。',
+          pending.has(sessionId)
+            ? '本会话还没有产出目录：它在第一条消息到达时按那一刻创建。'
+            : '本会话的专属子目录正在创建中。',
+          '在目录可用之前，请勿在工作区根目录新建文件；写入第一个文件时它已经就绪。',
           '分类子目录：',
           categoryLines,
         ].join('\n');
@@ -564,7 +733,6 @@ export function apply(ctx, rawConfig) {
         `1. 所有新建文件都写进 \`${rel}/\`，不要留在工作区根目录。`,
         '2. 按内容选择分类子目录，例如脚本放 `src/`、数据放 `data/`、文档放 `docs/`。',
         '3. 引用文件时用目录名开头的相对路径，例如 `' + rel + '/src/main.py`。',
-        '4. 一次性草稿放 `tmp/`。',
         '4. 一次性草稿放 `tmp/`，不要留在根目录。',
         '',
         guardNote,

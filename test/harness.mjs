@@ -107,6 +107,9 @@ function makeContext(root, options = {}) {
     ctx,
     /** Emit like DSH: every listener runs, errors are the plugin's problem. */
     async emit(event, ...args) {
+      if (event === 'session/event' && args[1]?.type === 'user/message') {
+        args[0]?.__log?.push(args[1].data);
+      }
       for (const handler of handlers.get(event) ?? []) {
         await handler(...args);
       }
@@ -160,12 +163,21 @@ function makeContext(root, options = {}) {
 
 /**
  * @param {string} id
- * @param {{ cwd?: string, createdAt?: number, parentSession?: string }} [header]
+ * @param {{ cwd?: string, createdAt?: number, parentSession?: string, spoken?: number }} [header]
  */
 function makeSession(id, header = {}) {
+  const { spoken = 0, ...rest } = header;
+  const log = Array.from({ length: spoken }, (_, at) => ({ source: { kind: 'user' }, content: [{ type: 'text', text: `msg ${at}` }] }));
   return {
     id,
-    header: { id, createdAt: Date.now(), ...header },
+    header: { id, createdAt: Date.now(), ...rest },
+    deriveMessages() {
+      return log;
+    },
+    snapshotEvents() {
+      return log.map((message) => ({ type: 'user/message', data: message }));
+    },
+    __log: log,
   };
 }
 
@@ -173,9 +185,12 @@ function makeSession(id, header = {}) {
  * @param {object} session
  * @param {string} text
  */
-function userMessageEvent(session, text) {
+function userMessageEvent(session, text, at) {
   return {
     type: 'user/message',
+    // DSH stamps every event with its own `time`; that instant is what names
+    // the directory, so a case can pin it.
+    time: Number(at) || Number(session?.header?.createdAt) || Date.now(),
     data: {
       id: 'msg-1',
       role: 'user',
@@ -195,7 +210,7 @@ async function main() {
   const sandbox = await mkdtemp(join(tmpdir(), 'bwp-'));
 
   try {
-    // ── Case 1: default datetime naming, stable for the session ────────
+    // ── Case 1: the first message is what allocates the directory ──────
     {
       const root = join(sandbox, 'case1');
       await mkdir(root, { recursive: true });
@@ -204,14 +219,28 @@ async function main() {
       plugin.apply(harness.ctx, { guardEnabled: true });
 
       // Local-time construction keeps the expectation timezone-independent.
-      const createdAt = new Date(2026, 2, 4, 5, 6, 7).getTime();
-      const session = makeSession('sess-alpha', { cwd: root, createdAt });
+      const opened = new Date(2026, 2, 4, 5, 6, 7).getTime();
+      const spoke = new Date(2026, 2, 4, 8, 9, 10).getTime();
+      const session = makeSession('sess-alpha', { cwd: root, createdAt: opened });
+
       await harness.emit('session/created', session);
       await new Promise((r) => setTimeout(r, 50));
 
+      const drafted = await listDirs(root);
+      check('an opened draft allocates no directory', drafted.length === 0, drafted.join(','));
+      const waiting = harness.renderContext({ id: 'sess-alpha', session });
+      check('an opened draft is told the directory is not there yet', waiting.includes('还没有产出目录'), '');
+
+      await harness.emit('session/event', session, userMessageEvent(session, '帮我写一个 Python 爬虫抓取商品数据', spoke));
+      await new Promise((r) => setTimeout(r, 80));
+
       const afterCreate = await listDirs(root);
-      check('session/created makes exactly one directory', afterCreate.length === 1, afterCreate.join(','));
-      check('directory name is YYYYMMDDHHmmss', afterCreate[0] === '20260304050607', afterCreate[0]);
+      check('the first message allocates exactly one directory', afterCreate.length === 1, afterCreate.join(','));
+      check(
+        'the directory is named after the message, not the draft',
+        afterCreate[0] === '20260304080910',
+        afterCreate[0],
+      );
 
       const categories = await listDirs(join(root, afterCreate[0]));
       check(
@@ -220,20 +249,159 @@ async function main() {
         categories.join(','),
       );
 
-      await harness.emit('session/event', session, userMessageEvent(session, '帮我写一个 Python 爬虫抓取商品数据'));
+      await harness.emit('session/event', session, userMessageEvent(session, '再补一个导出 CSV 的功能', spoke + 60000));
       await new Promise((r) => setTimeout(r, 80));
-
-      const afterMessage = await listDirs(root);
+      const afterSecond = await listDirs(root);
       check(
-        'the first message does not rename a datetime directory',
-        afterMessage.length === 1 && afterMessage[0] === afterCreate[0],
-        afterMessage.join(','),
+        'a later message does not rename the directory',
+        afterSecond.length === 1 && afterSecond[0] === afterCreate[0],
+        afterSecond.join(','),
       );
 
       const prompt = harness.renderContext({ id: 'sess-alpha', session });
       check('prompt names the session directory', prompt.includes(afterCreate[0]), '');
       check('prompt does not leak the absolute path', !prompt.includes(root), '');
       check('prompt lists the categories', prompt.includes('src/') && prompt.includes('docs/'), '');
+      check('the draft rule is stated once', prompt.split('一次性草稿放').length === 2, '');
+    }
+
+    // ── Case 1a: an empty folder left by an abandoned draft is recycled ──
+    {
+      const root = join(sandbox, 'case1a');
+      await mkdir(root, { recursive: true });
+      const plugin = await import(pluginUrl);
+
+      // A stale row plus an empty folder, exactly what an earlier version left
+      // behind when a draft was opened and never used.
+      const stale = join(root, '20260101000000');
+      await Promise.all(['docs', 'src', 'data', 'assets', 'tmp'].map((c) => mkdir(join(stale, c), { recursive: true })));
+      await writeFile(
+        join(root, '.dsh-better-workplace.json'),
+        JSON.stringify({ 'sess-stale': { dir: stale, auto: true, at: new Date(2026, 0, 1).getTime() } }),
+        'utf-8',
+      );
+
+      const harness = makeContext(root);
+      plugin.apply(harness.ctx, { guardEnabled: true });
+      const spoke = new Date(2026, 2, 4, 9, 30, 0).getTime();
+      const session = makeSession('sess-stale', { cwd: root, createdAt: new Date(2026, 0, 1).getTime() });
+
+      // The abandoned draft is handed back by DSH; adoption must drop the shell
+      // before the first message decides the name.
+      await harness.emit('session/created', session);
+      await new Promise((r) => setTimeout(r, 100));
+      const afterAdopt = await listDirs(root);
+      check('adopting a draft recycles its empty shell', !afterAdopt.includes('20260101000000'), afterAdopt.join(','));
+
+      await harness.emit('session/event', session, userMessageEvent(session, '开始真正的工作', spoke));
+      await new Promise((r) => setTimeout(r, 100));
+
+      const dirs = await listDirs(root);
+      check('the abandoned folder is gone', !dirs.includes('20260101000000'), dirs.join(','));
+      check('the real message names a fresh folder', dirs.includes('20260304093000'), dirs.join(','));
+
+      const { dirOf } = await import('../lib/session-store.js');
+      check('the mapping points at the fresh folder', dirOf('sess-stale')?.endsWith('20260304093000'), dirOf('sess-stale'));
+    }
+
+    // ── Case 1b: a folder with real files is never recycled ─────────────
+    {
+      const root = join(sandbox, 'case1c');
+      await mkdir(root, { recursive: true });
+      const plugin = await import(pluginUrl);
+
+      const kept = join(root, '20260101000000');
+      await mkdir(join(kept, 'src'), { recursive: true });
+      await writeFile(join(kept, 'src', 'work.py'), 'print(1)', 'utf-8');
+      await writeFile(
+        join(root, '.dsh-better-workplace.json'),
+        JSON.stringify({ 'sess-keep': { dir: kept, auto: true, at: new Date(2026, 0, 1).getTime() } }),
+        'utf-8',
+      );
+
+      const harness = makeContext(root);
+      plugin.apply(harness.ctx, { guardEnabled: true });
+      const session = makeSession('sess-keep', { cwd: root, createdAt: new Date(2026, 0, 1).getTime() });
+      await harness.emit('session/event', session, userMessageEvent(session, '继续之前的工作', new Date(2026, 2, 4, 10, 0, 0).getTime()));
+      await new Promise((r) => setTimeout(r, 100));
+
+      const dirs = await listDirs(root);
+      check('a folder holding files survives', dirs.includes('20260101000000'), dirs.join(','));
+      check('no second folder is allocated', dirs.length === 1, dirs.join(','));
+    }
+
+    // ── Case 1d: closing an unused draft removes its folder ─────────────
+    {
+      const root = join(sandbox, 'case1d');
+      await mkdir(root, { recursive: true });
+      const plugin = await import(pluginUrl);
+
+      const shell = join(root, '20260101000000');
+      await Promise.all(['docs', 'src'].map((c) => mkdir(join(shell, c), { recursive: true })));
+      await writeFile(
+        join(root, '.dsh-better-workplace.json'),
+        JSON.stringify({ 'sess-gone': { dir: shell, auto: true, at: new Date(2026, 0, 1).getTime() } }),
+        'utf-8',
+      );
+
+      const harness = makeContext(root);
+      plugin.apply(harness.ctx, { guardEnabled: true });
+      const session = makeSession('sess-gone', { cwd: root, createdAt: new Date(2026, 0, 1).getTime() });
+
+      await harness.emit('session/created', session);
+      await new Promise((r) => setTimeout(r, 80));
+      await harness.emit('session/disposed', session);
+      await new Promise((r) => setTimeout(r, 80));
+
+      const left = await listDirs(root);
+      check('a draft closed without a message leaves no folder', left.length === 0, left.join(','));
+    }
+
+    // ── Case 1e: a closed draft that was spoken to keeps its folder ─────
+    {
+      const root = join(sandbox, 'case1e');
+      await mkdir(root, { recursive: true });
+      const plugin = await import(pluginUrl);
+      const harness = makeContext(root);
+      plugin.apply(harness.ctx, { guardEnabled: true });
+      const spoke = new Date(2026, 2, 4, 12, 0, 0).getTime();
+      const session = makeSession('sess-used', { cwd: root, createdAt: new Date(2026, 0, 1).getTime() });
+
+      await harness.emit('session/created', session);
+      await harness.emit('session/event', session, userMessageEvent(session, '做点正事', spoke));
+      await new Promise((r) => setTimeout(r, 100));
+      await harness.emit('session/disposed', session);
+      await new Promise((r) => setTimeout(r, 80));
+
+      const left = await listDirs(root);
+      check('a used folder survives disposal', left.includes('20260304120000'), left.join(','));
+    }
+
+    // ── Case 1f: a restored draft never visits the creation events ──────
+    {
+      const root = join(sandbox, 'case1f');
+      await mkdir(root, { recursive: true });
+      const plugin = await import(pluginUrl);
+
+      const shell = join(root, '20260101000000');
+      await mkdir(join(shell, 'docs'), { recursive: true });
+      await writeFile(
+        join(root, '.dsh-better-workplace.json'),
+        JSON.stringify({ 'sess-ghost': { dir: shell, auto: true, at: new Date(2026, 0, 1).getTime() } }),
+        'utf-8',
+      );
+
+      const harness = makeContext(root);
+      plugin.apply(harness.ctx, { guardEnabled: true });
+      const session = makeSession('sess-ghost', { cwd: root, createdAt: new Date(2026, 0, 1).getTime() });
+
+      // No session/created, no agent/created — only an assembly, which is what
+      // a resumed conversation produces.
+      const text = harness.renderContext({ id: 'sess-ghost', session });
+      check('a resumed draft is not told about the old folder', text.includes('还没有产出目录'), '');
+      await new Promise((r) => setTimeout(r, 120));
+      const left = await listDirs(root);
+      check('assembling a draft clears the stale folder', left.length === 0, left.join(','));
     }
 
     // ── Case 1b: semantic strategy is still available on request ────────
@@ -247,16 +415,17 @@ async function main() {
       const session = makeSession('sess-slug', { cwd: root });
       await harness.emit('session/created', session);
       await new Promise((r) => setTimeout(r, 40));
-      const beforeRename = (await listDirs(root))[0];
+      const whileDraft = await listDirs(root);
+      check('semantic mode allocates nothing for a draft', whileDraft.length === 0, whileDraft.join(','));
 
       await harness.emit('session/event', session, userMessageEvent(session, 'Build a python scraper for product data'));
       await new Promise((r) => setTimeout(r, 80));
       const afterRename = (await listDirs(root))[0];
 
-      check('semantic mode renames the directory', afterRename !== beforeRename, `${beforeRename} -> ${afterRename}`);
-      check('semantic name is an ascii kebab slug', /^[a-z0-9]+(-[a-z0-9]+)*$/.test(afterRename), afterRename);
+      check('semantic mode names the folder with the message', afterRename !== undefined, String(afterRename));
+      check('semantic name is an ascii kebab slug', /^[a-z0-9]+(-[a-z0-9]+)*$/.test(afterRename ?? ''), afterRename);
       const renamedCategories = await listDirs(join(root, afterRename));
-      check('categories survive the rename', renamedCategories.length >= 5, renamedCategories.join(','));
+      check('categories are created with it', renamedCategories.length >= 5, renamedCategories.join(','));
     }
 
     // ── Case 2: guard decisions ────────────────────────────────────────
@@ -269,6 +438,7 @@ async function main() {
 
       const session = makeSession('sess-beta', { cwd: root });
       await harness.emit('session/created', session);
+      await harness.emit('session/event', session, userMessageEvent(session, '整理一下笔记'));
       await new Promise((r) => setTimeout(r, 50));
       const dir = (await listDirs(root))[0];
       const agent = { id: 'sess-beta', session };
@@ -320,6 +490,8 @@ async function main() {
       const two = makeSession('sess-two', { cwd: root });
       await harness.emit('session/created', one);
       await harness.emit('session/created', two);
+      await harness.emit('session/event', one, userMessageEvent(one, 'first task', new Date(2026, 2, 4, 11, 0, 0).getTime()));
+      await harness.emit('session/event', two, userMessageEvent(two, 'second task', new Date(2026, 2, 4, 11, 0, 1).getTime()));
       await new Promise((r) => setTimeout(r, 60));
 
       const dirs = await listDirs(root);
@@ -350,6 +522,7 @@ async function main() {
 
       const parent = makeSession('sess-parent', { cwd: root });
       await harness.emit('session/created', parent);
+      await harness.emit('session/event', parent, userMessageEvent(parent, 'delegate the work'));
       await new Promise((r) => setTimeout(r, 50));
       const parentDir = (await listDirs(root))[0];
 
@@ -377,6 +550,7 @@ async function main() {
 
       const session = makeSession('sess-off', { cwd: root });
       await harness.emit('session/created', session);
+      await harness.emit('session/event', session, userMessageEvent(session, 'anything'));
       await new Promise((r) => setTimeout(r, 40));
       const verdict = harness.guard({ name: 'write', arguments: { file_path: 'x.md' }, agent: { id: 'sess-off', session } });
       check('guardEnabled:false installs no guard', verdict === undefined);
@@ -392,6 +566,7 @@ async function main() {
       plugin.apply(first.ctx, {});
       const session = makeSession('sess-restore', { cwd: root });
       await first.emit('session/created', session);
+      await first.emit('session/event', session, userMessageEvent(session, 'remember this folder'));
       await new Promise((r) => setTimeout(r, 1800)); // let the debounced save flush
 
       const sidecarRaw = await stat(join(root, '.dsh-better-workplace.json')).then(() => true).catch(() => false);
@@ -401,7 +576,7 @@ async function main() {
       const before = await listDirs(root);
       const second = makeContext(root);
       plugin.apply(second.ctx, {});
-      const again = makeSession('sess-restore', { cwd: root });
+      const again = makeSession('sess-restore', { cwd: root, spoken: 1 });
       await second.emit('session/created', again);
       await new Promise((r) => setTimeout(r, 60));
       const after = await listDirs(root);
@@ -418,14 +593,18 @@ async function main() {
 
       const mountA = makeContext(rootA);
       plugin.apply(mountA.ctx, { workplaceRoot: rootA });
-      await mountA.emit('session/created', makeSession('sess-root-a', { cwd: rootA }));
+      const sessionA = makeSession('sess-root-a', { cwd: rootA });
+      await mountA.emit('session/created', sessionA);
+      await mountA.emit('session/event', sessionA, userMessageEvent(sessionA, 'root a work'));
       await new Promise((r) => setTimeout(r, 80));
 
       // Mounting the second root re-reads its own sidecar; the merge must not
       // wipe the rows root A already registered.
       const mountB = makeContext(rootB);
       plugin.apply(mountB.ctx, { workplaceRoot: rootB });
-      await mountB.emit('session/created', makeSession('sess-root-b', { cwd: rootB }));
+      const sessionB = makeSession('sess-root-b', { cwd: rootB });
+      await mountB.emit('session/created', sessionB);
+      await mountB.emit('session/event', sessionB, userMessageEvent(sessionB, 'root b work'));
       await new Promise((r) => setTimeout(r, 80));
 
       const sidecarA = JSON.parse(await readFile(join(rootA, '.dsh-better-workplace.json'), 'utf-8'));
@@ -450,7 +629,9 @@ async function main() {
       check('route is exact', route?.kind === 'exact', route?.kind);
 
       const began = new Date(2026, 2, 4, 5, 6, 7).getTime();
-      await mount.emit('session/created', makeSession('sess-hover', { cwd: root, createdAt: began }));
+      const hoverSession = makeSession('sess-hover', { cwd: root, createdAt: began });
+      await mount.emit('session/created', hoverSession);
+      await mount.emit('session/event', hoverSession, userMessageEvent(hoverSession, 'show me the time', began));
       const answered = await mount.fetchRoute('/better-workplace/api/sessions');
       const row = answered.body?.sessions?.['sess-hover'];
       const dir = row?.dir;
@@ -467,8 +648,9 @@ async function main() {
       const semanticMount = makeContext(semanticRoot);
       plugin.apply(semanticMount.ctx, { workplaceRoot: semanticRoot, namingStrategy: 'semantic', namingScript: 'en' });
       const semanticStart = new Date(2026, 2, 4, 5, 6, 7).getTime();
-      await semanticMount.emit('session/created', makeSession('sess-slug-route', { cwd: semanticRoot, createdAt: semanticStart }));
-      await semanticMount.emit('session/event', makeSession('sess-slug-route', { cwd: semanticRoot, createdAt: semanticStart }), userMessageEvent({ id: 'sess-slug-route' }, 'build a python scraper'));
+      const slugSession = makeSession('sess-slug-route', { cwd: semanticRoot, createdAt: semanticStart });
+      await semanticMount.emit('session/created', slugSession);
+      await semanticMount.emit('session/event', slugSession, userMessageEvent(slugSession, 'build a python scraper', semanticStart));
       const semanticAnswer = await semanticMount.fetchRoute('/better-workplace/api/sessions');
       const semanticRow = semanticAnswer.body?.sessions?.['sess-slug-route'];
       check('semantic folder keeps its instant', semanticRow?.at === semanticStart, String(semanticRow?.at));
