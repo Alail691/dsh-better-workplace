@@ -151,6 +151,42 @@ check(
 check('styles the replacement line', css.includes('.bwp-hover-stamp'));
 check('uses tabular figures', css.includes('tabular-nums'));
 
+// ── The stamp itself ───────────────────────────────────────────────
+
+const internals = exported._internals ?? {};
+const { folderName, formatFolder, formatStamp } = internals;
+
+check('exposes the formatters for this test', typeof formatFolder === 'function');
+
+check('takes the last path segment', folderName('C:\\work\\20261130151958') === '20261130151958');
+check('takes the last segment of a posix path', folderName('/work/20261130151958/') === '20261130151958');
+check('returns null for a non-string path', folderName(undefined) === null);
+
+check(
+  'regroups the folder digits without a Date round-trip',
+  formatFolder('20261130151958') === '2026-11-30 15:19:58',
+  formatFolder('20261130151958'),
+);
+check(
+  'ignores the collision suffix',
+  formatFolder('20261130151958-2') === '2026-11-30 15:19:58',
+  formatFolder('20261130151958-2'),
+);
+check('rejects a semantic folder name', formatFolder('python-web-scraper') === null);
+check('rejects a bare hash', formatFolder('2026-11-30-a3f19c') === null);
+
+// Local-time construction keeps the assertion independent of the host zone.
+const local = new Date(2026, 2, 4, 5, 6, 7).getTime();
+check('formats a timestamp as YYYY-MM-DD HH:mm:ss', formatStamp(local) === '2026-03-04 05:06:07', formatStamp(local));
+check('zero-pads every field', formatStamp(new Date(2026, 0, 1, 0, 0, 0).getTime()) === '2026-01-01 00:00:00');
+check('returns null for a missing timestamp', formatStamp(undefined) === null);
+
+check(
+  'requests the absolute host route',
+  internals.SESSION_ROUTE === '/better-workplace/api/sessions',
+  internals.SESSION_ROUTE,
+);
+
 // ── Result ─────────────────────────────────────────────────────────
 
 if (failures > 0) {
