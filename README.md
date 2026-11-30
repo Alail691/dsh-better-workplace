@@ -100,28 +100,35 @@ github:Alail691/dsh-better-workplace
 
 ### 二、用命令行装
 
+`--profile` 后面必须是**你现在这个应用实际启动的那个 profile**。桌面版就是 `desktop`；`web`、`tui`、`headless` 只是命令行模板名。名字写错时 DSH 会**新建**一个 profile（`dsh plugin --profile <name>` 首次使用即初始化），插件装进那个新 profile，你正在看的界面自然看不到它——这是「装了却没反应」最常见的原因。
+
 ```bash
-dsh plugin --profile web add dsh-better-workplace
+# 先确认这台机器上有哪些 profile
+ls ~/.dsh/profiles
+
+# 装进桌面版正在用的那个 profile
+dsh plugin --profile desktop add dsh-better-workplace
 ```
+
+> 终端里没有 `dsh` 命令时，用应用目录下的 `resources\runtime\cli\bin\dsh.cmd` 全路径执行；能跑通 `dsh --version` 就说明它在 PATH 里。
 
 `add` 之后的参数会原样交给 pnpm，所以下面几种写法都成立：
 
 ```bash
 # 指定版本
-dsh plugin --profile web add dsh-better-workplace@1.4.3
+dsh plugin --profile desktop add dsh-better-workplace@1.4.5
 
 # 直接从 GitHub 仓库装
-dsh plugin --profile web add github:Alail691/dsh-better-workplace
+dsh plugin --profile desktop add github:Alail691/dsh-better-workplace
 
-# 从 Release 里的 tgz 安装（不需要 git，把 <版本> 换成 Release 页面上的实际文件名）
-dsh plugin --profile web add https://github.com/Alail691/dsh-better-workplace/releases/latest/download/dsh-better-workplace-<版本>.tgz
+# 从 Release 里的 tgz 安装（不需要 git；`latest/download/` 也得写全文件名，所以这里钉住一个具体版本）
+dsh plugin --profile desktop add https://github.com/Alail691/dsh-better-workplace/releases/download/v1.4.5/dsh-better-workplace-1.4.5.tgz
 
 # 从本地目录安装
-dsh plugin --profile web add /path/to/dsh-better-workplace
+dsh plugin --profile desktop add /path/to/dsh-better-workplace
 ```
 
 ### 三、手工挂载（完全离线，改动最少）
-
 
 ```bash
 git clone https://github.com/Alail691/dsh-better-workplace.git
@@ -136,7 +143,7 @@ cmd /c mklink /J "%USERPROFILE%\.dsh\profiles\web\node_modules\dsh-better-workpl
 
 ```bash
 # macOS / Linux
-ln -s /路径/dsh-better-workplace ~/.dsh/profiles/web/node_modules/dsh-better-workplace
+ln -s /路径/dsh-better-workplace ~/.dsh/profiles/desktop/node_modules/dsh-better-workplace
 ```
 
 再把这个包名写进 profile 的 `package.json`：
@@ -176,6 +183,14 @@ ERR_PNPM_NO_MATCHING_VERSION  No matching version found for dsh-purge@^1.2.1
 ```
 
 遇到这种情况，先把它改成实际存在的版本或从依赖里删掉，再装本插件。
+
+### 卸载
+
+```bash
+dsh plugin --profile desktop remove dsh-better-workplace
+```
+
+pnpm 只删包，不会动装配清单：再打开 profile 的 `package.json`，把 `dsh.profile.bundles` 里的 `"dsh-better-workplace"` 那一行删掉，然后重启 DSH。已经建好的会话目录和 `.dsh-better-workplace.json` 不会被动。
 
 ### 装完
 
@@ -383,8 +398,8 @@ Shell 重定向**不会**被拦截：这一版 DSH 在文件系统层没有否�
 This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information.
 
 - 插件包名：`dsh-better-workplace`，已发布到 npm（`npm view dsh-better-workplace version` 可查）
-- 一键安装：`dsh plugin --profile web add dsh-better-workplace`
-- 源码安装：`dsh plugin --profile web add github:Alail691/dsh-better-workplace`
+- 一键安装：`dsh plugin --profile desktop add dsh-better-workplace`
+- 源码安装：`dsh plugin --profile desktop add github:Alail691/dsh-better-workplace`
 - 插件导出 `apply(ctx)`，仓库根目录带 `package.json`，符合 DeepSeek Harness Plugin 规范
 - 分类：**Sessions & Messages（会话与消息）** —— 它改变的是每个会话把自己的文件放在哪里
 - 一句话价值：装完之后，每个对话的产出自动落在自己的 `YYYYMMDDHHmmss/` 目录里，工作区根目录不再堆积散文件

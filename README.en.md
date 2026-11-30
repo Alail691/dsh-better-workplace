@@ -132,24 +132,32 @@ github:Alail691/dsh-better-workplace
 
 ### 2. From the command line
 
+The name after `--profile` must be **the profile your app actually boots**. The desktop build boots `desktop`; `web`, `tui` and `headless` are command-line template names. A name that does not exist yet is **created** (`dsh plugin --profile <name>` initialises it on first use), so the plugin lands in that fresh profile and the window you are looking at never sees it — the usual reason an install "does nothing".
+
 ```bash
-dsh plugin --profile web add dsh-better-workplace
+# what profiles does this machine have?
+ls ~/.dsh/profiles
+
+# install into the profile the desktop build actually boots
+dsh plugin --profile desktop add dsh-better-workplace
 ```
+
+> If `dsh` is not on your PATH, call the launcher by its full path: `<app>\resources\runtime\cli\bin\dsh.cmd`. `dsh --version` succeeding means it is reachable.
 
 Everything after `add` is handed straight to pnpm, so these all work:
 
 ```bash
 # pin a version
-dsh plugin --profile web add dsh-better-workplace@1.4.3
+dsh plugin --profile desktop add dsh-better-workplace@1.4.5
 
 # straight from the repository
-dsh plugin --profile web add github:Alail691/dsh-better-workplace
+dsh plugin --profile desktop add github:Alail691/dsh-better-workplace
 
-# from the tarball attached to a release (no git needed; replace <version> with the real file name)
-dsh plugin --profile web add https://github.com/Alail691/dsh-better-workplace/releases/latest/download/dsh-better-workplace-<version>.tgz
+# from the tarball attached to a release (no git needed; `latest/download/` still wants the exact file name, so this pins one version)
+dsh plugin --profile desktop add https://github.com/Alail691/dsh-better-workplace/releases/download/v1.4.5/dsh-better-workplace-1.4.5.tgz
 
 # from a local checkout
-dsh plugin --profile web add /path/to/dsh-better-workplace
+dsh plugin --profile desktop add /path/to/dsh-better-workplace
 ```
 
 ### 3. Mount the checkout by hand (fully offline)
@@ -167,7 +175,7 @@ cmd /c mklink /J "%USERPROFILE%\.dsh\profiles\web\node_modules\dsh-better-workpl
 
 ```bash
 # macOS / Linux
-ln -s /path/to/dsh-better-workplace ~/.dsh/profiles/web/node_modules/dsh-better-workplace
+ln -s /path/to/dsh-better-workplace ~/.dsh/profiles/desktop/node_modules/dsh-better-workplace
 ```
 
 Then name the package in the profile's `package.json`:
@@ -207,6 +215,14 @@ ERR_PNPM_NO_MATCHING_VERSION  No matching version found for dsh-purge@^1.2.1
 ```
 
 Repair or drop that dependency first, then install this plugin.
+
+### Uninstalling
+
+```bash
+dsh plugin --profile desktop remove dsh-better-workplace
+```
+
+pnpm removes the package but never touches the bundle list: open the profile's `package.json` and delete the `"dsh-better-workplace"` line from `dsh.profile.bundles`, then restart DSH. Folders already created for past conversations, and `.dsh-better-workplace.json`, are left alone.
 
 ### After installing
 
@@ -381,7 +397,6 @@ version, not a decision), so the prompt rules cover `echo x > file` instead.
 
 8. **Shell redirection is unchecked.** `echo x > file`, `python script.py --out out.csv` and similar paths are invisible to the tool guard. The injected prompt rules ask the model to `cd` into its session directory first; that is the only defence at this layer.
 
-
 9. **Folder recycling only ever removes empty folders.** A folder is deleted only when it holds nothing but empty category directories — the shell an unused draft leaves behind. One real file anywhere inside it, at any depth, protects the whole folder. Nothing else is ever deleted.
 10. **A blank conversation shows the time you hover it, not a stored time.** DSH keeps one blank session alive and reuses it until you send a prompt, so the session has no meaningful timestamp of its own — its `updatedAt` is the moment that window was first opened, however long ago. The card is therefore stamped with the current instant until the first message arrives; from then on it shows the folder's exact instant, and both agree with the folder name character for character.
 
@@ -429,8 +444,8 @@ This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repos
 本项目授权 DSH Plugin（https://dsh-plugin.org/）收录本仓库，并在该站展示插件信息。
 
 - Package name: `dsh-better-workplace`, published to npm
-- One-step install: `dsh plugin --profile web add dsh-better-workplace`
-- From source: `dsh plugin --profile web add github:Alail691/dsh-better-workplace`
+- One-step install: `dsh plugin --profile desktop add dsh-better-workplace`
+- From source: `dsh plugin --profile desktop add github:Alail691/dsh-better-workplace`
 - The plugin exports `apply(ctx)` and the repository root carries a `package.json`, as the DeepSeek Harness Plugin convention requires
 - Category: **Sessions & Messages** — it changes where each conversation puts its own files
 - One-line value: after installing, every chat writes into its own `YYYYMMDDHHmmss/` folder and the workspace root stops collecting loose files

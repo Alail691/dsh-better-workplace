@@ -1,5 +1,12 @@
 # 更新记录
 
+## 1.4.6
+
+- 安装文档修正：`--profile` 后面原来写 `web`，桌面版实际启动的是 `desktop`。名字对不上时 DSH 会新建一个 profile，插件装进新 profile，正在用的界面看不到——这是「装了没反应」最常见的原因。两份 README 都改成 `desktop` 并说明怎么查看本机 profile。
+- 版本示例从 `@1.4.3` 更到 `@1.4.5`；Release tgz 的下载地址改成真实可用的 `releases/download/v1.4.5/...`（`latest/download/` 也必须写全文件名）。
+- 新增「卸载」小节：`dsh plugin --profile desktop remove` 之后还要手动删 `dsh.profile.bundles` 里那一行，pnpm 不会动装配清单。
+- 补充 `dsh` 不在 PATH 时的启动器完整路径。
+
 ## 1.4.5
 
 - 修复插图：`assets/zh/overview.png` 左栏最后一行的「…还有几十个」原先用代码字体（Consolas）绘制，中文字形缺失变成一排方框。现在中英两张图都按字符串内容选字体，中文走黑体，ASCII 仍走代码字体。
