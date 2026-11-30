@@ -1,5 +1,9 @@
 # dsh-better-workplace
 
+[![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![node](https://img.shields.io/badge/node-%3E%3D22-brightgreen.svg)](package.json)
+[![release](https://img.shields.io/github/v/release/Alail691/dsh-better-workplace)](https://github.com/Alail691/dsh-better-workplace/releases)
+
 > 给 DeepSeek Harness（DSH）的每个对话一个独立工作目录。
 > 每个对话都有自己的分类文件夹，工作区根目录不再是杂物堆。
 
@@ -74,15 +78,85 @@ hover 卡片自带的那行是相对距离（「3 分钟前」），它由客户
 
 ## 安装
 
-```bash
-# 从 GitHub
-dsh plugin add Alail691/dsh-better-workplace
+这是一个标准 DSH 插件包（`package.json` 里声明了 `dsh.bundle.patch`），三种装法，任选其一。
 
-# 从本地路径
-dsh plugin add ./dsh-better-workplace
+### 一、在 DSH 界面里装（最省事）
+
+1. 打开侧栏的插件面板 →「添加插件」
+2. 粘贴 **GitHub 地址**，注意是仓库地址而不是包名：
+
+   ```
+   github:Alail691/dsh-better-workplace
+   ```
+
+   `https://github.com/Alail691/dsh-better-workplace` 也可以。
+3. 确认安装，DSH 会克隆仓库并把插件登记进当前 profile。
+
+只输入 `dsh-better-workplace` 会提示「未找到插件」——那是 npm 包名，本项目目前只在 GitHub 上，没有发布到 npm。
+
+### 二、用命令行装
+
+```bash
+dsh plugin --profile web add github:Alail691/dsh-better-workplace
 ```
 
-然后重启 DSH 或重载插件。新会话会自动获得工作目录。
+`add` 之后的参数会原样交给 pnpm，所以仓库地址、`https://` 链接、本地目录、`.tgz` 文件都能用：
+
+```bash
+# 从 Release 里的 tgz 安装（不需要 git）
+dsh plugin --profile web add https://github.com/Alail691/dsh-better-workplace/releases/latest/download/dsh-better-workplace-1.4.1.tgz
+
+# 从本地目录安装
+dsh plugin --profile web add /path/to/dsh-better-workplace
+```
+
+### 三、手工挂载（完全离线，改动最少）
+
+```bash
+git clone https://github.com/Alail691/dsh-better-workplace.git
+```
+
+然后让 profile 的 `node_modules` 指向它（不需要拷贝）：
+
+```powershell
+# Windows
+cmd /c mklink /J "%USERPROFILE%\.dsh\profiles\web\node_modules\dsh-better-workplace" "路径\dsh-better-workplace"
+```
+
+```bash
+# macOS / Linux
+ln -s /路径/dsh-better-workplace ~/.dsh/profiles/web/node_modules/dsh-better-workplace
+```
+
+再把这个包名写进 profile 的 `package.json`：
+
+```jsonc
+{
+  "dsh": {
+    "profile": {
+      "bundles": [
+        // …其它组合包
+        "dsh-better-workplace"
+      ]
+    }
+  }
+}
+```
+
+### 安装前先确认 profile 能装包
+
+如果 profile 的依赖里有源上已经不存在的版本，pnpm 会在解析阶段整体失败，任何插件都装不进去。典型例子：
+
+```
+ERR_PNPM_NO_MATCHING_VERSION  No matching version found for dsh-purge@^1.2.1
+（该包现在只剩 0.0.0-stage）
+```
+
+遇到这种情况，先把它改成实际存在的版本或从依赖里删掉，再装本插件。
+
+### 装完
+
+重启 DSH（或者等插件热重载）。之后**新开一个对话**，发出第一条消息时就会看到按时间命名的工作目录。已经存在的对话不受影响——它们的目录在创建时就定下了。
 
 ## 配置
 
@@ -175,9 +249,11 @@ dsh-better-workplace/
 ├── cordis.patch.yml      # 插件注册与默认配置
 ├── package.json          # dsh.bundle + dsh.client 声明
 ├── icon.svg              # 插件图标
+├── CHANGELOG.md          # 版本记录
 ├── LICENSE               # MIT 许可证
 ├── README.md             # 简体中文（默认，GitHub 首页显示）
-└── README.en.md          # English
+├── README.en.md          # English
+└── .github/workflows/    # 打 tag 时自动构建 Release
 ```
 
 ### 流程

@@ -1,0 +1,50 @@
+# 更新记录
+
+## 1.4.1
+
+- 修复：空白会话（还没发过消息）的 hover 卡片会显示上一次的时间。空白会话现在显示读取时刻，发出第一条消息后显示该会话目录名对应的绝对时刻。
+- 修复：宿主路由不再把「刚建好、仍为空」的目录误判成废弃草稿。
+
+## 1.4.0
+
+- 新行为：新开对话不再立刻建目录。目录在**第一条消息到达时**创建，用那一刻的时间命名，所以误建的空白对话不会留下任何目录。
+- 新行为：空目录会被回收——会话关闭时若目录里只有空的分类子目录，直接删除；只要里面有一个真实文件就保留。
+- 新行为：恢复历史会话时，若其映射指向的目录已被清空，同样回收并重新建。
+- 会话事件的 `time` 字段被用作目录时间戳，替代不可靠的 `header.createdAt`。
+
+## 1.3.4
+
+- 修复：从 DSH 自己的会话投影缓存里回填的创建时刻只留在内存，重启后又丢失。现在回填后会写回 sidecar。
+
+## 1.3.3
+
+- 修复：恢复的会话不触发 `session/created` 与 `agent/created`，导致 hover 卡片拿不到时间。改为三个来源——sidecar、每轮 prompt 装配时的回填、DSH 的 `session_projcache` 投影缓存。
+
+## 1.3.2
+
+- 修复：hover 卡片时间此前从目录名反解析，语义命名的目录解析不出时间。现在宿主直接下发 `at`，sidecar 里也持久化该字段。
+
+## 1.3.1
+
+- 修复：`/better-workplace/api/sessions` 一直 404。`webServer` 服务晚于插件装配，`ctx.get('webServer')` 在 `apply` 阶段必然返回 `undefined`，改为 `ctx.inject(['webServer'], …)` 等待服务就绪后再注册路由。
+
+## 1.3.0
+
+- 新功能：侧栏会话 hover 卡片显示 `YYYY-MM-DD HH:mm:ss` 绝对时间，与工作目录名逐位对应。通过 `sidebar.session.row.hover` 插槽注入，并用 CSS 隐藏原生相对时间那一行；工作区卡片保持原样。
+
+## 1.2.0
+
+- 目录命名改为 `YYYYMMDDHHmmss`（会话开始的本地时间），不再使用语义 slug 作为默认策略，也不再使用任何路径片段。
+- 语义命名仍可用：`namingStrategy: 'semantic'`。
+- 修复：`session-store.loadSync` 在挂第二个工作区根目录时会清空已注册映射。
+- 修复：目录名冲突后缀改为递增序号 `-2` / `-3`。
+
+## 1.1.0
+
+- 完全重写：旧版调用了三个不存在的 API（`agent.inject(string)`、`session.header.title`、把 `fs/write-intent` 当成拒绝钩子），因此从未生效。
+- 新实现基于真实 API：`session/created`、`session/event`、`agent/created`、`session/disposed` 事件，`systemPrompt.context` 注入，`tools.guard` 拦截。
+- 工具层拦截覆盖 `write` / `edit` / `ops_write_file` / `ops_apply_patch` 等写工具；shell 类工具不拦截。
+
+## 1.0.0
+
+- 首版。

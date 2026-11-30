@@ -22,7 +22,8 @@
     "icon.svg",
     "assets",
     "README.md",
-    "README.en.md"
+    "README.en.md",
+    "CHANGELOG.md"
   ],
   "dsh": {
     "bundle": {

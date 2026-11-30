@@ -5,6 +5,10 @@
 
 **[简体中文](README.md) | English**
 
+[![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![node](https://img.shields.io/badge/node-%3E%3D22-brightgreen.svg)](package.json)
+[![release](https://img.shields.io/github/v/release/Alail691/dsh-better-workplace)](https://github.com/Alail691/dsh-better-workplace/releases)
+
 ![Workspace layout: a cluttered root before, one timestamped folder per conversation after](assets/en/overview.png)
 
 ## Problem
@@ -106,15 +110,85 @@ after once the first message lands.
 
 ## Installation
 
-```bash
-# From GitHub
-dsh plugin add Alail691/dsh-better-workplace
+This is a standard DSH plugin package (`package.json` declares `dsh.bundle.patch`). Pick whichever of the three routes you prefer.
 
-# From local path  
-dsh plugin add ./dsh-better-workplace
+### 1. From the DSH panel (least work)
+
+1. Open the plugins panel in the sidebar, then **Add plugin**.
+2. Paste the **repository address** — a repository, not a bare package name:
+
+   ```
+   github:Alail691/dsh-better-workplace
+   ```
+
+   `https://github.com/Alail691/dsh-better-workplace` works too.
+3. Confirm. DSH clones the repository and registers the plugin in the active profile.
+
+Typing just `dsh-better-workplace` answers "plugin not found": that is an npm package name, and this project lives on GitHub only — it is not published to npm.
+
+### 2. From the command line
+
+```bash
+dsh plugin --profile web add github:Alail691/dsh-better-workplace
 ```
 
-Then restart DSH or reload plugins. New sessions will automatically get workspace subdirectories.
+Everything after `add` is handed to pnpm unchanged, so a repository address, an `https://` link, a local directory, or a `.tgz` all work:
+
+```bash
+# From the .tgz attached to a release (no git required)
+dsh plugin --profile web add https://github.com/Alail691/dsh-better-workplace/releases/latest/download/dsh-better-workplace-1.4.1.tgz
+
+# From a local checkout
+dsh plugin --profile web add /path/to/dsh-better-workplace
+```
+
+### 3. Mount the checkout by hand (fully offline)
+
+```bash
+git clone https://github.com/Alail691/dsh-better-workplace.git
+```
+
+Point the profile's `node_modules` at it — no copy needed:
+
+```powershell
+# Windows
+cmd /c mklink /J "%USERPROFILE%\.dsh\profiles\web\node_modules\dsh-better-workplace" "path\to\dsh-better-workplace"
+```
+
+```bash
+# macOS / Linux
+ln -s /path/to/dsh-better-workplace ~/.dsh/profiles/web/node_modules/dsh-better-workplace
+```
+
+Then name the package in the profile's `package.json`:
+
+```jsonc
+{
+  "dsh": {
+    "profile": {
+      "bundles": [
+        // …the other bundles
+        "dsh-better-workplace"
+      ]
+    }
+  }
+}
+```
+
+### Make sure the profile can install anything at all
+
+When a profile pins a version that no longer exists on the registry, pnpm fails during resolution and no plugin can be installed. The usual culprit:
+
+```
+ERR_PNPM_NO_MATCHING_VERSION  No matching version found for dsh-purge@^1.2.1
+(that package now publishes 0.0.0-stage only)
+```
+
+Repair or drop that dependency first, then install this plugin.
+
+### After installing
+
+Restart DSH (or let it hot-reload). Open a **new** conversation: its directory appears when the first message arrives, named after that moment. Existing conversations are untouched — their directory was fixed when it was created.
 
 ## Configuration
 
@@ -211,9 +285,11 @@ dsh-better-workplace/
 ├── cordis.patch.yml      # Plugin registration with default config
 ├── package.json          # DSH bundle + dsh.client declarations
 ├── icon.svg              # Plugin icon
+├── CHANGELOG.md          # Release notes
 ├── LICENSE               # MIT licence
-├── README.md             # 简体中文 (default, shown on GitHub)
-└── README.en.md          # English (this file)
+├── README.md             # Simplified Chinese (default, GitHub landing page)
+├── README.en.md          # English
+└── .github/workflows/    # builds a release on every tag
 ```
 
 ### Flow

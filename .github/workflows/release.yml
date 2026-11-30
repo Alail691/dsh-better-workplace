@@ -1,0 +1,80 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Package and publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Verify the sources
+        run: |
+          npm run check
+          npm test
+
+      - name: Build the installable archives
+        id: pack
+        run: |
+          VERSION="$(node -p 'require("./package.json").version')"
+          NAME="dsh-better-workplace-$VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+
+          # The npm artifact: `pnpm add ./dsh-better-workplace-<v>.tgz` installs
+          # exactly these files, with no Git history and no build step.
+          npm pack --pack-destination .
+          mv "dsh-better-workplace-$VERSION.tgz" "$NAME.tgz"
+
+          # The source archive for people who want to read or patch the code.
+          git archive --format=zip --prefix="$NAME/" -o "$NAME.zip" HEAD
+
+          sha256sum "$NAME.tgz" "$NAME.zip" > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          NAME: ${{ steps.pack.outputs.name }}
+        run: |
+          gh release create "$TAG" \
+            "$NAME.tgz" "$NAME.zip" SHA256SUMS \
+            --title "$NAME" \
+            --notes-file CHANGELOG.md \
+            --verify-tag
+
+  npm:
+    name: Publish to npm
+    needs: release
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Publish when a token is configured
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "No NPM_TOKEN secret is configured; skipping the npm publish."
+            exit 0
+          fi
+          npm publish --access public
