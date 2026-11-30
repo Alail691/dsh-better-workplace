@@ -95,20 +95,35 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
           NAME: ${{ needs.build.outputs.name }}
         run: |
-          set -euo pipefail
-          ls -l assets
+          set -uo pipefail
+          announce() {
+            # An annotation is the only log surface a signed-out reader can see.
+            echo "::error title=release-step::$(printf '%s' "$1" | tr '\n' ' ' | cut -c1-900)"
+          }
+
+          ls -l assets || { announce "the artifact directory is unreadable"; exit 1; }
           VERSION="${TAG#v}"
+          [ -f assets/source.zip ] || { announce "source.zip is missing from the artifact"; exit 1; }
           mv assets/source.zip "assets/dsh-better-workplace-${VERSION}.zip"
+
+          echo "gh version: $(gh --version | head -1)"
+
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" assets/* --clobber
+            if ! gh release upload "$TAG" assets/* --clobber >upload.log 2>&1; then
+              announce "upload failed: $(cat upload.log)"; exit 1
+            fi
           else
-            gh release create "$TAG" assets/* \
-              --title "dsh-better-workplace ${VERSION}" \
-              --notes-file CHANGELOG.md
+            if ! gh release create "$TAG" assets/* \
+                 --title "dsh-better-workplace ${VERSION}" \
+                 --notes-file CHANGELOG.md >create.log 2>&1; then
+              announce "create failed: $(cat create.log)"; exit 1
+            fi
           fi
+          echo "::notice title=release-step::published $TAG"
 
   npm:
     name: Publish to npm
