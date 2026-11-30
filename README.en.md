@@ -136,7 +136,7 @@ Everything after `add` is handed to pnpm unchanged, so a repository address, an 
 
 ```bash
 # From the .tgz attached to a release (no git required)
-dsh plugin --profile web add https://github.com/Alail691/dsh-better-workplace/releases/latest/download/dsh-better-workplace-1.4.1.tgz
+dsh plugin --profile web add https://github.com/Alail691/dsh-better-workplace/releases/latest/download/dsh-better-workplace-1.4.2.tgz
 
 # From a local checkout
 dsh plugin --profile web add /path/to/dsh-better-workplace

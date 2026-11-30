@@ -104,7 +104,7 @@ dsh plugin --profile web add github:Alail691/dsh-better-workplace
 
 ```bash
 # 从 Release 里的 tgz 安装（不需要 git）
-dsh plugin --profile web add https://github.com/Alail691/dsh-better-workplace/releases/latest/download/dsh-better-workplace-1.4.1.tgz
+dsh plugin --profile web add https://github.com/Alail691/dsh-better-workplace/releases/latest/download/dsh-better-workplace-1.4.2.tgz
 
 # 从本地目录安装
 dsh plugin --profile web add /path/to/dsh-better-workplace

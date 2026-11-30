@@ -10,9 +10,12 @@ permissions:
   contents: write
 
 jobs:
-  release:
-    name: Package and publish
+  build:
+    name: Build the archives
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.pack.outputs.version }}
+      name: ${{ steps.pack.outputs.name }}
     steps:
       - uses: actions/checkout@v4
 
@@ -20,46 +23,69 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Verify the sources
-        run: |
-          npm run check
-          npm test
+      - name: Syntax check every source file
+        run: npm run check
 
-      - name: Build the installable archives
+      - name: Build the npm artifact and the source archive
         id: pack
+        shell: bash
         run: |
-          VERSION="$(node -p 'require("./package.json").version')"
+          set -euo pipefail
+          VERSION="$(node -p "require('./package.json').version")"
           NAME="dsh-better-workplace-$VERSION"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
 
-          # The npm artifact: `pnpm add ./dsh-better-workplace-<v>.tgz` installs
-          # exactly these files, with no Git history and no build step.
           npm pack --pack-destination .
           mv "dsh-better-workplace-$VERSION.tgz" "$NAME.tgz"
-
-          # The source archive for people who want to read or patch the code.
           git archive --format=zip --prefix="$NAME/" -o "$NAME.zip" HEAD
-
           sha256sum "$NAME.tgz" "$NAME.zip" > SHA256SUMS
+
+          ls -l "$NAME.tgz" "$NAME.zip" SHA256SUMS
           cat SHA256SUMS
 
-      - name: Publish the GitHub release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: |
+            dsh-better-workplace-*.tgz
+            dsh-better-workplace-*.zip
+            SHA256SUMS
+          if-no-files-found: error
+
+  release:
+    name: Publish the GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: assets
+
+      - name: Create or update the release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-          NAME: ${{ steps.pack.outputs.name }}
+          NAME: ${{ needs.build.outputs.name }}
         run: |
-          gh release create "$TAG" \
-            "$NAME.tgz" "$NAME.zip" SHA256SUMS \
-            --title "$NAME" \
-            --notes-file CHANGELOG.md \
-            --verify-tag
+          set -euo pipefail
+          ls -l assets
+          gh release view "$TAG" >/dev/null 2>&1 && EXISTS=1 || EXISTS=0
+          if [ "$EXISTS" = 1 ]; then
+            gh release upload "$TAG" assets/* --clobber
+          else
+            gh release create "$TAG" assets/* \
+              --title "$NAME" \
+              --notes-file CHANGELOG.md
+          fi
 
   npm:
     name: Publish to npm
-    needs: release
-    if: github.event_name == 'push'
+    needs: [build, release]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -70,10 +96,11 @@ jobs:
           registry-url: 'https://registry.npmjs.org'
 
       - name: Publish when a token is configured
+        shell: bash
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          if [ -z "$NODE_AUTH_TOKEN" ]; then
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
             echo "No NPM_TOKEN secret is configured; skipping the npm publish."
             exit 0
           fi

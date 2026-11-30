@@ -1,5 +1,12 @@
 # 更新记录
 
+## 1.4.2
+
+- 新增发布流水线：推送 `v*` 标签后，GitHub Actions 会核对语法、打出 `dsh-better-workplace-<版本>.tgz` 与源码 `zip`、生成 `SHA256SUMS`，并创建 Release。配置 `NPM_TOKEN` 后同一条流水线还会发布到 npm。
+- 新增 `CHANGELOG.md`、许可证与发布徽章；仓库行尾统一为 LF。
+- 安装文档重写：说明「添加插件」要填仓库地址（`github:Alail691/dsh-better-workplace`）而不是裸包名，并给出命令行、Release 压缩包、手工挂载三条路径。
+- 记录 `ERR_PNPM_NO_MATCHING_VERSION` 这个会静默阻断任何插件安装的陷阱。
+
 ## 1.4.1
 
 - 修复：空白会话（还没发过消息）的 hover 卡片会显示上一次的时间。空白会话现在显示读取时刻，发出第一条消息后显示该会话目录名对应的绝对时刻。
