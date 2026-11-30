@@ -80,6 +80,9 @@ export const inject = ['tools', 'systemPrompt'];
 /** Sidecar filename placed in the workplace root. */
 const SIDECAR = '.dsh-better-workplace.json';
 
+/** Read-only route the browser half reads the session→folder map from. */
+const SESSION_ROUTE = '/better-workplace/api/sessions';
+
 /** Defaults mirroring `cordis.patch.yml`. */
 const DEFAULTS = {
   guardEnabled: true,
@@ -586,6 +589,49 @@ export function apply(ctx, rawConfig) {
         ].join('\n'),
       };
     });
+  }
+
+  // ── Session → folder map for the browser half ─────────────────────
+  //
+  // The sidebar's session hover card prints a relative stamp ("3 分钟前") built
+  // from the client's own session summary, and that summary carries no
+  // creation time — so the folder name is the only place the absolute instant
+  // survives. The client half needs `sessionId → folder`, which only this half
+  // knows, so publish it over one read-only route.
+  //
+  // `webServer` is probed rather than injected: a carrier without an HTTP
+  // surface must still get the guard and the prompt context, and a missing
+  // inject entry would take the whole plugin down with it.
+
+  /** @type {{ register?: Function } | undefined} */
+  let webServer;
+  try {
+    webServer = ctx.get('webServer');
+  } catch {
+    webServer = undefined;
+  }
+  if (webServer && typeof webServer.register === 'function') {
+    ctx.effect(() => webServer.register({
+      kind: 'exact',
+      path: SESSION_ROUTE,
+      handler: (request, response) => {
+        try {
+          /** @type {Record<string, string>} */
+          const sessions = {};
+          for (const [id, entry] of store.allEntries()) sessions[id] = entry.dir;
+          const body = JSON.stringify({ sessions });
+          response.writeHead(200, {
+            'content-type': 'application/json; charset=utf-8',
+            'cache-control': 'no-store',
+          });
+          response.end(body);
+        } catch (error) {
+          warn(ctx, `session map route failed: ${messageOf(error)}`);
+          response.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
+          response.end('{"sessions":{}}');
+        }
+      },
+    }));
   }
 
   // ── Teardown ──────────────────────────────────────────────────────

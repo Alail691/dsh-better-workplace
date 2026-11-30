@@ -42,12 +42,22 @@ function makeContext(root) {
   const guards = [];
   /** @type {Array<Function>} */
   const effects = [];
+  /** @type {Array<{ kind: string, path: string, handler: Function }>} */
+  const routes = [];
 
   const ctx = {
     logger: { warn() {}, info() {} },
     /** Cordis service lookup, used for the optional dependencies. */
     get(name) {
       if (name === 'workingDirectory') return { defaultDirectory: root, get: () => root };
+      if (name === 'webServer') {
+        return {
+          register(route) {
+            routes.push(route);
+            return () => {};
+          },
+        };
+      }
       return undefined;
     },
     on(event, handler) {
@@ -98,6 +108,34 @@ function makeContext(root) {
         }
       }
       return undefined;
+    },
+    /** Registered HTTP routes, for the browser half's map. */
+    routes,
+    /**
+     * Call one registered route and collect its JSON body.
+     *
+     * @param {string} path
+     * @returns {Promise<any>}
+     */
+    async fetchRoute(path) {
+      const route = routes.find((entry) => entry.path === path);
+      if (!route) throw new Error(`no route ${path}`);
+      return new Promise((resolve, reject) => {
+        let status = 0;
+        const chunks = [];
+        const response = {
+          writeHead(code) { status = code; return this; },
+          end(chunk) {
+            if (chunk) chunks.push(String(chunk));
+            try {
+              resolve({ status, body: JSON.parse(chunks.join('') || '{}') });
+            } catch (error) {
+              reject(error);
+            }
+          },
+        };
+        route.handler({ method: 'GET', url: path, headers: {} }, response);
+      });
     },
   };
 }
@@ -378,6 +416,39 @@ async function main() {
       check('root A sidecar excludes the other root', !('sess-root-b' in sidecarA), Object.keys(sidecarA).join(','));
       check('root B sidecar keeps its session', 'sess-root-b' in sidecarB, Object.keys(sidecarB).join(','));
       check('root B sidecar excludes the other root', !('sess-root-a' in sidecarB), Object.keys(sidecarB).join(','));
+    }
+
+    // ── Case 8: the browser half's session→folder route ───────────────
+    {
+      const root = join(sandbox, 'case8');
+      await mkdir(root, { recursive: true });
+      const plugin = await import(pluginUrl);
+
+      const mount = makeContext(root);
+      plugin.apply(mount.ctx, { workplaceRoot: root });
+
+      const route = mount.routes.find((entry) => entry.path === '/better-workplace/api/sessions');
+      check('registers the session map route', Boolean(route), route?.path);
+      check('route is exact', route?.kind === 'exact', route?.kind);
+
+      await mount.emit('session/created', makeSession('sess-hover', { cwd: root }));
+      const answered = await mount.fetchRoute('/better-workplace/api/sessions');
+      const dir = answered.body?.sessions?.['sess-hover'];
+      check('route answers 200', answered.status === 200, String(answered.status));
+      check('route reports the session folder', typeof dir === 'string' && dir.startsWith(root), dir);
+      check(
+        'route folder name is the datetime form',
+        /^\d{14}$/.test(dir.split(/[\\/]/).pop() ?? ''),
+        dir.split(/[\\/]/).pop(),
+      );
+
+      // A host without an HTTP surface must still mount: the route is probed,
+      // never injected, so a missing webServer leaves the guard intact.
+      const noServer = makeContext(root);
+      const originalGet = noServer.ctx.get;
+      noServer.ctx.get = (name) => (name === 'webServer' ? undefined : originalGet(name));
+      plugin.apply(noServer.ctx, { workplaceRoot: root, guardEnabled: true });
+      check('mounts without a webServer', noServer.guard({ name: 'write', arguments: { file_path: join(root, 'stray.txt') } }) !== undefined);
     }
   } finally {
     await rm(sandbox, { recursive: true, force: true }).catch(() => {});

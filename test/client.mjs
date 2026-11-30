@@ -1,0 +1,160 @@
+/**
+ * Contract test for the browser half.
+ *
+ * The bundle cannot be mounted here: it registers a component into the real
+ * sidebar through the client module system. What CAN be checked without a
+ * browser is the wire contract the host and the sidebar rely on — the factory
+ * wrapper, the exported inject list, the slot it claims, and the CSS that
+ * removes the card's own relative stamp.
+ */
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import vm from 'node:vm';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const bundlePath = join(here, '..', 'lib', 'client.js');
+
+/** Minimal React: enough for a mount that never runs effects. */
+const fakeReact = {
+  createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
+  useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
+  useEffect: () => {},
+};
+
+let failures = 0;
+
+/**
+ * @param {string} name
+ * @param {boolean} ok
+ * @param {string} [detail]
+ */
+function check(name, ok, detail = '') {
+  if (ok) {
+    console.log(`PASS  ${name}${detail ? ` — ${detail}` : ''}`);
+  } else {
+    failures += 1;
+    console.error(`FAIL  ${name}${detail ? ` — ${detail}` : ''}`);
+  }
+}
+
+// ── Load the bundle the way the client module system does ──────────
+
+const source = readFileSync(bundlePath, 'utf-8');
+check('bundle wrapper', source.includes('window.__ModuleLoader__.load({'), 'factory registration');
+
+let registration;
+/** @type {any[]} */
+const styleNodes = [];
+
+const sandbox = {
+  window: {
+    __ModuleLoader__: {
+      load: (entry) => { registration = entry; },
+    },
+  },
+  document: {
+    baseURI: 'http://127.0.0.1:55591/',
+    getElementById: () => null,
+    createElement: (tag) => ({ tag, id: '', textContent: '' }),
+    head: { appendChild: (node) => { styleNodes.push(node); } },
+  },
+  URL,
+  fetch: () => Promise.reject(new Error('offline')),
+  Promise,
+  Date,
+  Math,
+  Number,
+  Object,
+  String,
+  RegExp,
+  Error,
+  console,
+};
+sandbox.globalThis = sandbox;
+
+vm.createContext(sandbox);
+vm.runInContext(source, sandbox, { filename: 'lib/client.js' });
+
+check('factory registered', Boolean(registration), registration?.id);
+check('bundle id', registration?.id === 'dsh-better-workplace', registration?.id);
+
+const moduleShim = { exports: {} };
+const exported = registration.factory((request) => {
+  if (request === 'react') return { default: fakeReact };
+  throw new Error(`unexpected require: ${request}`);
+});
+
+check('exports apply', typeof exported.apply === 'function');
+check('exports inject', Array.isArray(exported.inject) && exported.inject.includes('slots'), JSON.stringify(exported.inject));
+
+// ── Mount against a fake client context ───────────────────────────
+
+/** @type {any[]} */
+const injected = [];
+/** @type {{options: any, component: any} | undefined} */
+let entry;
+
+const ctx = {
+  slots: {
+    inject: (name, callback) => {
+      injected.push(name);
+      const disposer = callback();
+      return typeof disposer === 'function' ? disposer : () => {};
+    },
+    register: (options, component) => {
+      entry = { options, component };
+      return () => {};
+    },
+  },
+  get: () => undefined,
+};
+
+exported.apply(ctx);
+
+check('claims the hover slot', injected[0] === 'sidebar.session.row.hover', injected[0]);
+check('entry name', entry?.options?.name === 'sidebar.session.row.hover');
+check('entry id', entry?.options?.id === 'better-workplace-stamp', entry?.options?.id);
+check('entry registrant', entry?.options?.registrant === 'dsh-better-workplace');
+check('entry order is numeric', typeof entry?.options?.order === 'number', String(entry?.options?.order));
+
+const props = entry.options.inject({ sessionId: 'sess-1' });
+check('inject forwards the session id', props?.sessionId === 'sess-1', JSON.stringify(props));
+
+const bare = entry.options.inject(undefined);
+check('inject tolerates missing props', bare !== null && typeof bare === 'object');
+
+// ── The component degrades to nothing without host data ───────────
+
+const rendered = entry.component({ sessionId: 'sess-unknown' });
+check('renders nothing before the map arrives', rendered === null || rendered === undefined, String(rendered));
+
+// ── The stylesheet removes only the session card's own stamp ──────
+
+const style = styleNodes[0];
+check('style injected once', styleNodes.length === 1);
+const css = style?.textContent ?? '';
+check('appends into head with an id', style?.id === 'dsh-better-workplace-hover-stamp', style?.id);
+check('hides the status-carrying card stamp', css.includes('[class*="hoverContent"]:has([class*="hoverStatus"]) > [class*="hoverTime"]'));
+check('hides the archived card stamp', css.includes('[class*="hoverContent"]:has([class*="hoverArchived"]) > [class*="hoverTime"]'));
+
+// Every rule that hides something must be scoped to a session-only marker, so
+// the Workspace card (no status block, no archived row) keeps its wording.
+const hidingRules = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)]
+  .filter(([, , body]) => body.includes('display: none'))
+  .map(([, selector]) => selector.replace(/\s+/g, ' ').trim());
+check(
+  'every hidden rule is session-scoped',
+  hidingRules.length > 0 && hidingRules.every((selector) => selector.includes('hoverStatus') || selector.includes('hoverArchived')),
+  hidingRules.join(' | '),
+);
+check('styles the replacement line', css.includes('.bwp-hover-stamp'));
+check('uses tabular figures', css.includes('tabular-nums'));
+
+// ── Result ─────────────────────────────────────────────────────────
+
+if (failures > 0) {
+  console.error(`\n${failures} failed`);
+  process.exit(1);
+}
+console.log('\nclient contract: all checks passed');

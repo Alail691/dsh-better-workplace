@@ -40,20 +40,33 @@ workplace/                          # After
 └── .dsh-better-workplace.json      # SessionId → folder mapping
 ```
 
+Hovering that conversation in the sidebar then shows the same instant in a
+readable form — `2026-11-30 14:54:30` instead of the card's usual "3 分钟前" —
+so the card and the folder always agree.
+
 ## How It Works
 
-Two enforcement layers plus one information layer:
+Three parts: two enforce, one informs — and the browser half makes the folder
+name legible in the one place you look for a conversation's age.
 
 | Layer | Mechanism | What it catches |
 |-------|-----------|-----------------|
 | 1 | `tools.guard()` | Every `write` / `edit` / `ops_write_file` / `apply_patch` call whose target lands on the bare workspace root or inside a sibling session's directory |
 | 2 | `systemPrompt.context()` | Not enforcement — it tells *this* agent, on every assembly, exactly which directory is its own and which category folder each kind of file belongs in |
+| 3 | Browser half (`lib/client.js`) | The sidebar's session hover card: the folder's `YYYYMMDDHHmmss` instant is rendered as `YYYY-MM-DD HH:mm:ss`, replacing the relative distance the card normally shows |
 
 The guard resolves relative paths against the workplace root (the session's
 `cwd`), not against the DSH process cwd, and normalizes Windows drive-letter
 casing and separators before comparing. Shell commands are not parsed: path
 literals inside `ops_bash` / `pwsh` strings are out of reach at this layer, and
 this DSH build exposes no veto hook on the filesystem itself.
+
+The hover card's own stamp is a relative distance ("3 分钟前") built from the
+client's session summary, which carries no creation time. The folder name is the
+only place the absolute instant survives, so the host half publishes
+`sessionId → folder` on one read-only route (`/better-workplace/api/sessions`)
+and the browser half renders it. The card's relative line is hidden for session
+cards only — the Workspace card has no session folder and keeps its wording.
 
 ## Installation
 
@@ -142,18 +155,20 @@ timestamp folder once that message arrives.
 
 ```
 dsh-better-workplace/
-├── index.js              # Entry: name, inject, apply(ctx, config)
+├── index.js              # Host entry: name, inject, apply(ctx, config)
 ├── lib/
 │   ├── dir-namer.js      # datetime (default), semantic slug, timestamp hash
 │   ├── path-utils.js     # Path extraction, resolution, containment checks
-│   └── session-store.js  # Persistent SessionId → dirPath mapping (sidecar)
+│   ├── session-store.js  # Persistent SessionId → dirPath mapping (sidecar)
+│   └── client.js         # Browser half: session hover card stamp (web bundle)
 ├── test/
-│   └── harness.mjs       # 32 assertions, no DSH needed: node test/harness.mjs
+│   ├── harness.mjs       # 38 assertions, no DSH needed: node test/harness.mjs
+│   └── client.mjs        # 20 assertions on the bundle, no browser: node test/client.mjs
 ├── locale/
 │   ├── en.json           # Plugin metadata (title, description)
 │   └── zh.json           # Chinese metadata
 ├── cordis.patch.yml      # Plugin registration with default config
-├── package.json          # DSH bundle declaration
+├── package.json          # DSH bundle + dsh.client declarations
 ├── icon.svg              # Plugin icon
 └── README.md
 ```
@@ -183,6 +198,13 @@ Model writes file → tools.guard() checks the resolved target
     │  write(file_path="src/main.py")  → workplace/<own>/src/...   → ALLOW
     │  write(file_path="my-repo/x.md") → workplace/my-repo/x.md    → ALLOW
     │  write(file_path="<other-session>/x.md")                     → DENY
+    │
+    ▼
+sidebar session hover card → host route /better-workplace/api/sessions
+    │  sessionId → "20261130145430"
+    ▼
+lib/client.js → slot 'sidebar.session.row.hover' → "2026-11-30 14:54:30"
+    │  (CSS hides the card's own relative line for session cards only)
 ```
 
 Shell redirection is **not** intercepted: this DSH build offers no veto hook on
@@ -204,7 +226,11 @@ version, not a decision), so the prompt rules cover `echo x > file` instead.
 
 5. **Only the root surface is policed.** Writes are blocked when they land directly in the workplace root (`workplace/output.csv`) or inside another session's directory. Anything nested deeper in a pre-existing project folder passes through, so keeping a repo in the workspace keeps working. Writes outside the workplace root are never touched.
 
-6. **Shell redirection is unchecked.** `echo x > file`, `python script.py --out out.csv` and similar paths are invisible to the tool guard. The injected prompt rules ask the model to `cd` into its session directory first; that is the only defence at this layer.
+6. **The hover stamp degrades without an HTTP host.** The absolute time comes from the folder name, delivered over `/better-workplace/api/sessions`. A host with no `webServer` service still gets the guard and the prompt context — the route is probed with `ctx.get('webServer')`, never declared in `inject` — but the card then falls back to the session's `updatedAt`, which is not the creation instant.
+
+7. **The hover stamp matches on generated class substrings.** DSH emits CSS-module names with a hash prefix (`wnFoaW_hoverTime`), so the replacement line is scoped with `[class*="hoverTime"]` plus `:has([class*="hoverStatus"])` / `:has([class*="hoverArchived"])` to leave the Workspace card untouched. A future DSH release that renames those classes drops the stamp back to the native relative wording instead of breaking the sidebar.
+
+8. **Shell redirection is unchecked.** `echo x > file`, `python script.py --out out.csv` and similar paths are invisible to the tool guard. The injected prompt rules ask the model to `cd` into its session directory first; that is the only defence at this layer.
 
 ## DSH API Signatures Used
 
@@ -219,19 +245,26 @@ plus `cordis_inspect_query`), not inferred from older docs.
 | `session/disposed` | `(this: Scoped<Session>, session: Session): void` |
 | `systemPrompt.context()` | `context({ name, order, text: string \| ((ac: AssembleContext) => string), required? }): () => void` |
 | `tools.guard()` | `guard(fn: (execution: Readonly<ToolExecution>) => string \| { reason, info? } \| undefined): () => void` |
-| `ctx.get(name)` | optional service lookup (`workingDirectory`) |
+| `ctx.get(name)` | optional service lookup (`workingDirectory`, `webServer`) |
 | `ctx.effect()` | `effect(() => () => void): Disposable<Promise<void>>` |
+| `webServer.register()` | `register({ kind: 'exact' \| 'prefix', path: string, handler: (req, res) => void }): () => void` |
+| `slots.inject()` | `inject(slot: string, fn: () => Disposable): () => void` |
+| `slots.register()` | `register({ name, id, order, registrant, inject: (props) => object }, Component): () => void` |
+| `__ModuleLoader__.load()` | `load({ id: string, factory: (require) => { apply, inject } }): void` |
 
 Two details worth keeping in mind when extending this plugin:
 
 - `AssembleContext` is built by `assembleContextFor(agent)` as `{ agent, scope: agent }`, so a context provider reads the live `Agent` — and therefore the `SessionId` — from `ac.agent`. That is how the prompt names the right directory per session.
 - `SessionHeader` has **no `title` field** in this build (`{ version, id, createdAt, cwd?, parentSession?, isSeeded, origin?, delegationDepth?, agentPreset? }`), so the directory name comes from the first user message, never from a session title.
+- `SessionSummary` — the only per-session object the client half can read — has **no creation time** either (`{ agentAvailable, formatStatus?, sessionId, updatedAt, running, blank, parentSessionId?, origin?, cwd?, projections? }`). That is why the hover stamp is delivered from the host side over HTTP rather than computed in the browser.
 
 ## Compatible DSH Versions
 
 - DSH desktop ≥ 0.9 (verified on the `deepseek-v4.1-flash-1017` desktop build)
-- No `@deepseek-ai/*` runtime imports: the plugin only uses the injected
-  `tools` and `systemPrompt` services plus `ctx.get('workingDirectory')`.
+- No `@deepseek-ai/*` runtime imports: the host half only uses the injected
+  `tools` and `systemPrompt` services plus optional `ctx.get('workingDirectory')`
+  and `ctx.get('webServer')`; the browser half only touches `slots` and the
+  global `__ModuleLoader__` / `react` provided by the shell.
 - `engines.node >= 22` (ESM, `import.meta.dirname`)
 
 ## License

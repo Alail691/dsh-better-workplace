@@ -2,6 +2,6 @@
   "$schema": "https://cordis.js.org/locale.schema.json",
   "meta": {
     "title": "Better Workplace",
-    "description": "为每个 DSH 会话创建专属子目录，并在其中预建 docs/src/data/assets/tmp 分类文件夹。以会话级提示注入告知模型自己的产出目录，并用工具守卫拒绝直接写入 workplace 根目录的文件。"
+    "description": "为每个 DSH 会话创建以年月日时分秒命名的专属子目录，并在其中预建 docs/src/data/assets/tmp 分类文件夹。会话级提示注入告知模型自己的产出目录，工具守卫拒绝直接写入 workplace 根目录的文件，侧栏会话悬浮卡片的时间同步显示为年月日时分秒。"
   }
 }

@@ -2,6 +2,6 @@
   "$schema": "https://cordis.js.org/locale.schema.json",
   "meta": {
     "title": "Better Workplace",
-    "description": "Gives every DSH session its own subdirectory with docs/src/data/assets/tmp category folders. A session-scoped prompt context tells the model where its files belong, and a tool guard rejects file writes that land in the workplace root."
+    "description": "Gives every DSH session its own YYYYMMDDHHmmss subdirectory with docs/src/data/assets/tmp category folders. A session-scoped prompt context tells the model where its files belong, a tool guard rejects file writes that land in the workplace root, and the sidebar session hover card shows the same instant as YYYY-MM-DD HH:mm:ss."
   }
 }
