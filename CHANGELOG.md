@@ -1,5 +1,12 @@
 # 更新记录
 
+## 1.4.5
+
+- 修复插图：`assets/zh/overview.png` 左栏最后一行的「…还有几十个」原先用代码字体（Consolas）绘制，中文字形缺失变成一排方框。现在中英两张图都按字符串内容选字体，中文走黑体，ASCII 仍走代码字体。
+- 修复插图：`hover-card` 脚注里的全角空格在英文图（Segoe UI）同样缺字，改用常规空格。
+- 新增 `assets/verify_glyphs.py`：用 `.notdef` 位图比对，一次性查出「某段文字用了没有对应字形的字体」，改图后跑一遍代替肉眼检查。
+- `assets/render.py` 的渲染入口加了 `if __name__ == "__main__"`，可安全被其它脚本 import。
+
 ## 1.4.4
 
 - 两份 README 新增「收录声明」章节：授权 DSH Plugin（https://dsh-plugin.org/）收录本仓库并展示插件信息，同时列出 npm 一键安装与源码安装命令。

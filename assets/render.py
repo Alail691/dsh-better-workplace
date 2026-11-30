@@ -58,6 +58,31 @@ def face(lang, size, bold=False, mono=False):
     return _cache[key]
 
 
+# Consolas carries no CJK glyphs: anything drawn with the mono face must stay
+# ASCII. A stray Chinese character renders as a tofu box (the 乱码 in 1.4.4),
+# so the code face is chosen per string instead of per block.
+CJK_RANGES = (
+    (0x2E80, 0x9FFF),   # radicals, kana, CJK unified ideographs
+    (0xF900, 0xFAFF),   # compatibility ideographs
+    (0xFE30, 0xFE4F),   # CJK compatibility forms
+    (0xFF00, 0xFFEF),   # full-width forms and punctuation
+    (0x3000, 0x303F),   # CJK punctuation
+)
+
+
+def has_cjk(text):
+    return any(
+        lo <= ord(ch) <= hi for ch in text for lo, hi in CJK_RANGES
+    )
+
+
+def code_face(lang, text, size, bold=False):
+    """Mono for pure ASCII, the text face as soon as a CJK glyph shows up."""
+    if has_cjk(text):
+        return face(lang, size, bold=bold)
+    return face(lang, size, bold=bold, mono=True)
+
+
 def tw(draw, text, font):
     box = draw.textbbox((0, 0), text, font=font)
     return box[2] - box[0], box[3] - box[1]
@@ -151,7 +176,7 @@ T = {
             "所以宿主发布 /better-workplace/api/sessions → { sessionId: { dir, at } }，",
             "客户端渲染成 YYYY-MM-DD HH:mm:ss，并只隐藏会话卡片自身那行相对时间。",
         ],
-        "hc_slot": "插槽：sidebar.session.row.hover　·　隐藏规则：[class*=\"hoverTime\"] + :has([class*=\"hoverStatus\"])",
+        "hc_slot": "插槽：sidebar.session.row.hover  ·  隐藏规则：[class*=\"hoverTime\"] + :has([class*=\"hoverStatus\"])",
         "lc_title": "目录生命周期：开窗不建目录，第一条消息才建",
         "lc_sub": "误开的窗口关掉后不留任何东西；空壳目录只在确认无文件时回收",
         "lc_rows": [
@@ -191,7 +216,7 @@ T = {
             "So the host publishes /better-workplace/api/sessions → { sessionId: { dir, at } },",
             "and the client renders at as YYYY-MM-DD HH:mm:ss, hiding only the session card's own relative line.",
         ],
-        "hc_slot": "slot: sidebar.session.row.hover　·　hide rule: [class*=\"hoverTime\"] + :has([class*=\"hoverStatus\"])",
+        "hc_slot": "slot: sidebar.session.row.hover  ·  hide rule: [class*=\"hoverTime\"] + :has([class*=\"hoverStatus\"])",
         "lc_title": "Folder lifecycle: a draft allocates nothing, the first message allocates it",
         "lc_sub": "A window opened by mistake leaves nothing behind; the empty shell is recycled only when it holds no file",
         "lc_rows": [
@@ -240,7 +265,7 @@ def overview(lang):
     for i, name in enumerate(files):
         last = i == len(files) - 1
         d.text((lx + 40, y), "└── " if last else "├── ", font=f_mono, fill=FAINT)
-        d.text((lx + 92, y), name, font=f_mono, fill=MUTED if last else INK)
+        d.text((lx + 92, y), name, font=code_face(lang, name, 19), fill=MUTED if last else INK)
         y += 34
 
     ax = lx + lw + 46
@@ -413,8 +438,9 @@ def lifecycle(lang):
     print("wrote", out)
 
 
-for lang in ("zh", "en"):
-    overview(lang)
-    hover_card(lang)
-    lifecycle(lang)
-print("done")
+if __name__ == "__main__":
+    for lang in ("zh", "en"):
+        overview(lang)
+        hover_card(lang)
+        lifecycle(lang)
+    print("done")

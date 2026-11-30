@@ -1,6 +1,6 @@
 {
   "name": "dsh-better-workplace",
-  "version": "1.4.4",
+  "version": "1.4.5",
   "description": "Per-session workspace subdirectories for DSH: folders appear at the first message, are named YYYYMMDDHHmmss, carry docs/src/data/assets/tmp category subfolders, and unused drafts leave nothing behind.",
   "type": "module",
   "main": "index.js",
