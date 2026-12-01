@@ -293,6 +293,10 @@ timestamp folder once that message arrives.
 
 ## Category Subdirectories
 
+Category folders are created **on demand**: a folder appears the first time
+something is written into it. A conversation that only produces code has only
+`src/`; unused categories leave no empty folder behind.
+
 | Directory | Purpose |
 |-----------|---------|
 | `docs/` | Documentation, reports, markdown, text files |
@@ -312,7 +316,7 @@ dsh-better-workplace/
 │   ├── session-store.js  # Persistent SessionId → dirPath mapping (sidecar)
 │   └── client.js         # Browser half: session hover card stamp (web bundle)
 ├── test/
-│   ├── harness.mjs       # 83 assertions, no DSH needed: node test/harness.mjs
+│   ├── harness.mjs       # 87 assertions, no DSH needed: node test/harness.mjs
 │   └── client.mjs        # 46 assertions on the bundle, no browser: node test/client.mjs
 ├── locale/
 │   ├── en.json           # Plugin metadata (title, description)
@@ -347,7 +351,7 @@ session/created → adopt() → parked: no folder, prompt says "not created yet"
 first user/message → its own event.time T names the folder
     │
     ▼
-mkdir workplace/T/{docs,src,data,assets,tmp}/
+mkdir workplace/T/            # category folders appear on first write
     │
     ▼
 (namingStrategy: semantic only) the same message renames it once to a slug
@@ -407,7 +411,7 @@ version, not a decision), so the prompt rules cover `echo x > file` instead.
 ## Security
 
 - **Not a sandbox.** The tool guard inspects write-tool arguments only; it cannot see `ops_bash` / `pwsh` redirection or scripts. DSH's own file policy is the isolation boundary — rely on that.
-- **Only the plugin's own empty scaffolding is ever deleted.** Removal requires the folder's parent to be a workplace root this process mounted *and* its contents to be nothing but the empty category folders the plugin created. A folder you added, or an empty folder of your own, keeps the directory alive.
+- **Only the plugin's own empty scaffolding is ever deleted.** Removal requires the folder's parent to be a workplace root this process mounted *and* its contents to be empty or nothing but the empty category folders the plugin created. A folder you added, or an empty folder of your own, keeps the directory alive.
 - **Suspicious rows in the map file are dropped.** A row naming a directory outside the workplace is neither deleted nor broadcast — it is simply removed from the map.
 - **The read-only route discloses no disk layout.** It answers with the folder name and the instant, never the absolute path, under `cache-control: no-store`.
 - **The read-only route wants a token.** DSH's `webServer` offers no authentication, so the plugin issues its own: the token rides `webserver/index-inject` into the authenticated page and must come back as `x-bwp-token` (constant-time compare). `Host` must be loopback plus the live port — that is what stops DNS rebinding — a request carrying `Origin` must be same-origin, and anything other than `GET`/`HEAD` gets 405. A tokenless response carries a status code and no session data.

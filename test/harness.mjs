@@ -284,11 +284,7 @@ async function main() {
       );
 
       const categories = await listDirs(join(root, afterCreate[0]));
-      check(
-        'category folders created',
-        ['assets', 'data', 'docs', 'src', 'tmp'].every((name) => categories.includes(name)),
-        categories.join(','),
-      );
+      check('no category folders are created up front', categories.length === 0, categories.join(','));
 
       await harness.emit('session/event', session, userMessageEvent(session, '再补一个导出 CSV 的功能', spoke + 60000));
       await new Promise((r) => setTimeout(r, 80));
@@ -533,7 +529,7 @@ async function main() {
       check('semantic mode names the folder with the message', afterRename !== undefined, String(afterRename));
       check('semantic name is an ascii kebab slug', /^[a-z0-9]+(-[a-z0-9]+)*$/.test(afterRename ?? ''), afterRename);
       const renamedCategories = await listDirs(join(root, afterRename));
-      check('categories are created with it', renamedCategories.length >= 5, renamedCategories.join(','));
+      check('a renamed directory starts with no category folders', renamedCategories.length === 0, renamedCategories.join(','));
     }
 
     // ── Case 2: guard decisions ────────────────────────────────────────
@@ -560,8 +556,32 @@ async function main() {
       const insideWrite = harness.guard({ name: 'write', arguments: { file_path: join(dir, 'src', 'main.py'), content: 'x' }, agent });
       check('write inside own directory is allowed', insideWrite === undefined);
 
+      // Category folders are created by the write that needs them — and only
+      // that one. A conversation that never produced a document keeps no empty
+      // `docs/` behind.
+      const afterGuard = await listDirs(join(root, dir));
+      check('the category folder of the write exists now', afterGuard.includes('src'), afterGuard.join(','));
+      check('no other category folder was created', afterGuard.length === 1, afterGuard.join(','));
+
       const relInside = harness.guard({ name: 'write', arguments: { file_path: `${dir}/data/t.csv`, content: 'x' }, agent });
       check('relative-style path inside own directory is allowed', relInside === undefined);
+      const secondCategory = await listDirs(join(root, dir));
+      check(
+        'the second category appears only when written to',
+        secondCategory.sort().join(',') === 'data,src',
+        secondCategory.join(','),
+      );
+
+      // A path that names the category folder itself creates nothing extra, and
+      // a file directly in the session directory belongs to no category.
+      harness.guard({ name: 'write', arguments: { file_path: join(dir, 'tmp', 'note.txt'), content: 'x' }, agent });
+      harness.guard({ name: 'write', arguments: { file_path: join(dir, 'loose.txt'), content: 'x' }, agent });
+      const thirdCategory = await listDirs(join(root, dir));
+      check(
+        'only categories that were written into exist',
+        thirdCategory.sort().join(',') === 'data,src,tmp',
+        thirdCategory.join(','),
+      );
 
       const outsideRoot = harness.guard({ name: 'write', arguments: { file_path: 'C:/Temp/other.txt', content: 'x' }, agent });
       check('write outside the workplace is allowed', outsideRoot === undefined);

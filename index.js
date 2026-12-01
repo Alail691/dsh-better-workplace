@@ -10,7 +10,8 @@
  *   Each session gets its own subdirectory inside the workplace root, with
  *   category folders (docs/src/data/assets/tmp). Four cooperating layers:
  *
- *     1. session/created        — create the session directory + categories
+ *     1. session/created        — create the session directory (category
+ *                                 folders appear on the first write into each)
  *     2. session/event          — (semantic strategy only) rename to a slug as
  *                                 soon as the first user message exists; with
  *                                 the default datetime strategy the name is
@@ -55,6 +56,7 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, join, basename, resolve } from 'node:path';
 import { mkdir, readdir, readFile, rename, rmdir, stat } from 'node:fs/promises';
+import { mkdirSync } from 'node:fs';
 import { generateDirName, slugify } from './lib/dir-namer.js';
 import {
   extractWritePath,
@@ -462,6 +464,9 @@ export function apply(ctx, rawConfig) {
     } catch {
       return false;
     }
+    // Nothing at all: category folders are allocated on demand now, so a
+    // session directory that never received a file is genuinely empty.
+    if (entries.length === 0) return true;
     for (const entry of entries) {
       if (!entry.isDirectory()) return false;
       if (!categories.includes(entry.name)) return false;
@@ -685,9 +690,10 @@ export function apply(ctx, rawConfig) {
     scheduleSave(root);
 
     await mkdir(candidate, { recursive: true });
-    await Promise.all(
-      categories.map((category) => mkdir(join(candidate, category), { recursive: true })),
-    );
+    // Only the session directory itself is allocated here. Category folders are
+    // created on demand by `ensureCategoryFolder`, the moment a write is about
+    // to land inside one, so a conversation that only ever produces code leaves
+    // no empty `docs/` behind.
 
     // Record which directory this is, not only where it is. The row becomes
     // evidence of ownership, so a later cleanup can tell the folder this plugin
@@ -876,7 +882,7 @@ export function apply(ctx, rawConfig) {
             ? '本会话还没有产出目录：它在第一条消息到达时按那一刻创建。'
             : '本会话的专属子目录正在创建中。',
           '在目录可用之前，请勿在工作区根目录新建文件；写入第一个文件时它已经就绪。',
-          '分类子目录：',
+          '可用分类（第一次写入时才创建对应目录）：',
           categoryLines,
         ].join('\n');
       }
@@ -893,7 +899,7 @@ export function apply(ctx, rawConfig) {
         '',
         `本会话的产出目录是工作区下的 \`${rel}/\`（只写这个名字，不要拼绝对路径）。`,
         '',
-        '目录内已预建分类子目录：',
+        '分类子目录按需创建——第一次往某一类写文件时它才出现，没有用到的类别不会留下空目录：',
         categoryLines,
         '',
         '规则：',
@@ -906,6 +912,37 @@ export function apply(ctx, rawConfig) {
       ].join('\n');
     },
   });
+
+  /**
+   * Create the category folder a write is about to land in.
+   *
+   * Category folders are not allocated up front: a conversation that only ever
+   * produces code must not leave an empty `docs/` behind. The guard runs before
+   * every write tool and is therefore the one place that knows both the target
+   * path and the session that owns it, so it creates the single folder that
+   * write needs — and nothing else.
+   *
+   * Failures are swallowed on purpose: a read-only or disappeared directory
+   * must not turn a guard decision into an exception, and the write itself will
+   * report the real problem.
+   *
+   * @param {string} own session directory (already canonical)
+   * @param {string} target normalised target path, known to be inside `own`
+   */
+  function ensureCategoryFolder(own, target) {
+    const relative = target.slice(normalizePath(own).length).replace(/^\/+/, '');
+    const segments = relative.split('/');
+    // `src/` alone names the folder itself, and a file directly in the session
+    // directory belongs to no category: nothing to create either way.
+    if (segments.length < 2) return;
+    const category = segments[0];
+    if (!categories.includes(category)) return;
+    try {
+      mkdirSync(join(own, category), { recursive: true });
+    } catch {
+      /* the write that follows reports the real error */
+    }
+  }
 
   // ── 3. Tool guard: keep writes inside the session directory ───────
 
@@ -958,9 +995,13 @@ export function apply(ctx, rawConfig) {
         return undefined;
       }
 
-      // Inside the session's own directory: exactly what we want.
+      // Inside the session's own directory: exactly what we want. The category
+      // folder the path names is created here, on first use.
       const own = sessionId.length > 0 ? store.dirOf(sessionId) : undefined;
-      if (own && isInside(target, normalizePath(canonicalPath(own)))) return undefined;
+      if (own && isInside(target, normalizePath(canonicalPath(own)))) {
+        ensureCategoryFolder(canonicalPath(own), target);
+        return undefined;
+      }
 
       // Inside a sibling session's directory is still a root escape: sessions
       // must not write into each other's outputs.

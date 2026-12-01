@@ -24,7 +24,8 @@
 #                                      timestamp -> YYYY-MM-DD-hash6
 #   namingScript    auto               for semantic names: auto | zh | en
 #   categoryDirs    [docs, src, data, assets, tmp]
-#                                      subdirectories pre-created per session
+#                                      category folders, created the first
+#                                      time a file is written into each one
 #   workplaceRoot   ''                 override the root; empty means "use the
 #                                      working-directory service default"
 #   allowRootFiles  []                 filenames still allowed at the root,
@@ -34,7 +35,8 @@
 #
 # `allowRootFiles` covers the case where a session legitimately owns a root-level
 # file (a repository README, a .gitignore). The sidecar
-# `.dsh-better-workplace.json` and every dotfile are always allowed.
+# `.dsh-better-workplace.json` is never writable through the tools: it decides
+# which directory a session may write to.
 - insert:
     - id: better-workplace
       name: dsh-better-workplace
